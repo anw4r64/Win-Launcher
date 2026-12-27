@@ -122,6 +122,7 @@
             android:noHistory="false"
             android:showWhenLocked="true"
             android:theme="@style/Theme.WinLauncher.Lock"
+            android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density"
             tools:targetApi="27" />
 

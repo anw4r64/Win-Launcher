@@ -13,7 +13,7 @@ import org.json.JSONObject
  */
 object Lang {
     /** The languages there are words for, besides English. */
-    private val HAVE = setOf("es", "pt", "fr", "de", "hi", "ru")
+    private val HAVE = setOf("es", "pt", "fr", "de", "hi", "ru", "id")
 
     /** The words of the language in use; empty for English. Compose state, so every screen redraws on a change. */
     internal var words: Map<String, String> by mutableStateOf(emptyMap())
@@ -28,7 +28,7 @@ object Lang {
      */
     fun apply(context: Context) {
         val phone = context.resources.configuration.locales
-        val code = (0 until phone.size()).map { phone[it].language }.firstOrNull { it == "en" || it in HAVE } ?: "en"
+        val code = (0 until phone.size()).map { phone[it].language.let { l -> if (l == "in") "id" else l } }.firstOrNull { it == "en" || it in HAVE } ?: "en"
         if (code == loaded) return
         loaded = code
         words = if (code == "en") emptyMap() else read(context, code)

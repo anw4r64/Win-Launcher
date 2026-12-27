@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="notification_listener_label">Ubin live Win Launcher</string>
+    <string name="lock_service_label">Kunci layar Win Launcher</string>
+    <string name="lock_service_description">Mengunci HP saat kamu mengetuk dua kali area kosong di layar Start. Hanya memanggil tindakan kunci layar bawaan Android: tidak membaca layar dan tidak melihat apa pun yang kamu ketik.</string>
+</resources>

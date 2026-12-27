@@ -1,6 +1,8 @@
 package com.winlauncher.app
 
+import android.app.ActivityOptions
 import android.app.KeyguardManager
+import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -33,6 +35,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -40,7 +44,11 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -48,6 +56,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -64,6 +75,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -71,10 +85,13 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
@@ -82,6 +99,7 @@ import com.winlauncher.app.core.LiveInfo
 import com.winlauncher.app.core.LockScreen
 import com.winlauncher.app.core.tr
 import com.winlauncher.app.data.Prefs
+import com.winlauncher.app.service.NotifItem
 import com.winlauncher.app.service.NotificationHub
 import com.winlauncher.app.ui.Glyph
 import com.winlauncher.app.ui.Glyphs
@@ -112,6 +130,11 @@ class LockActivity : ComponentActivity() {
     private var dropSignal by mutableIntStateOf(0)
     /** The phone's own lock was on when this screen came up: only then does an unlock behind it lift it away. */
     private var keyguardShown = false
+    /** Notification currently being replied to inline on the lock screen. */
+    private var replyKey by mutableStateOf<String?>(null)
+    /** Pending notification to open once the lock screen lifts (and phone keyguard unlocks if needed). */
+    private var pendingOpenIntent: PendingIntent? = null
+    private var pendingOpenPackage: String? = null
 
     private val presentReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -125,8 +148,12 @@ class LockActivity : ComponentActivity() {
         showOverLock()
         live = LiveInfo(applicationContext)
         weather = com.winlauncher.app.core.WeatherRepository(applicationContext)
-        // Back does nothing here, as on a lock screen
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) { override fun handleOnBackPressed() {} })
+        // Back closes an open inline reply box; otherwise does nothing on the lock screen
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (replyKey != null) replyKey = null
+            }
+        })
         androidx.core.content.ContextCompat.registerReceiver(this, presentReceiver, IntentFilter(Intent.ACTION_USER_PRESENT), androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
         val prefs = Prefs(this)
         val look = loadLook(prefs)
@@ -143,6 +170,14 @@ class LockActivity : ComponentActivity() {
                 showMusic = prefs.lockMusic, showEvent = prefs.lockEvent, showCounts = prefs.lockCounts,
                 weather = if (prefs.lockWeather) weather else null, showSteps = prefs.lockSteps, showCharging = prefs.lockCharging, showAlarm = prefs.lockAlarm,
                 curtain = curtain, liftSignal = liftSignal, resetSignal = resetSignal, dropSignal = dropSignal,
+                replyKey = replyKey,
+                onReplyKeyChange = { replyKey = it },
+                onOpenNotification = { item ->
+                    pendingOpenIntent = item.intent
+                    pendingOpenPackage = item.packageName
+                    replyKey = null
+                    liftSignal++
+                },
                 onGone = ::afterLift
             )
         }
@@ -151,6 +186,9 @@ class LockActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         // The screen went off again: the curtain is down, ready
+        replyKey = null
+        pendingOpenIntent = null
+        pendingOpenPackage = null
         resetSignal++
     }
 
@@ -183,12 +221,41 @@ class LockActivity : ComponentActivity() {
         km.requestDismissKeyguard(this, object : KeyguardManager.KeyguardDismissCallback() {
             override fun onDismissSucceeded() { done() }
             // Backed out of the PIN: the curtain comes back down
-            override fun onDismissCancelled() { dropSignal++ }
-            override fun onDismissError() { dropSignal++ }
+            override fun onDismissCancelled() {
+                pendingOpenIntent = null
+                pendingOpenPackage = null
+                dropSignal++
+            }
+            override fun onDismissError() {
+                pendingOpenIntent = null
+                pendingOpenPackage = null
+                dropSignal++
+            }
         })
     }
 
     private fun done() {
+        val pi = pendingOpenIntent
+        val pkg = pendingOpenPackage
+        pendingOpenIntent = null
+        pendingOpenPackage = null
+        if (pi != null) {
+            runCatching {
+                val opts = if (Build.VERSION.SDK_INT >= 34) {
+                    @Suppress("DEPRECATION") val mode = ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                    ActivityOptions.makeBasic().setPendingIntentBackgroundActivityStartMode(mode).toBundle()
+                } else null
+                pi.send(this, 0, null, null, null, null, opts)
+            }.onFailure {
+                if (pkg != null) runCatching {
+                    packageManager.getLaunchIntentForPackage(pkg)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)?.let(::startActivity)
+                }
+            }
+        } else if (pkg != null) {
+            runCatching {
+                packageManager.getLaunchIntentForPackage(pkg)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)?.let(::startActivity)
+            }
+        }
         LockScreen.markUnlocked()
         finish()
         noTransition()
@@ -285,6 +352,9 @@ private fun LockContent(
     liftSignal: Int,
     resetSignal: Int,
     dropSignal: Int,
+    replyKey: String?,
+    onReplyKeyChange: (String?) -> Unit,
+    onOpenNotification: (NotifItem) -> Unit,
     onGone: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -352,13 +422,13 @@ private fun LockContent(
                     // With TalkBack a drag is hard: a double-tap unlocks
                     onClick(label = tr("Unlock")) { flyAway(); true }
                 }
-                .pointerInput(h) {
+                .pointerInput(h, replyKey) {
                     val slop = viewConfiguration.touchSlop
                     // A fifth of the screen, or a quick flick (in dp per second, the same feel on every screen)
                     val flick = 450.dp.toPx()
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        if (gone) return@awaitEachGesture
+                        if (gone || replyKey != null) return@awaitEachGesture
                         scope.launch { curtain.stop() }
                         val tracker = VelocityTracker()
                         tracker.addPosition(down.uptimeMillis, down.position)
@@ -399,15 +469,16 @@ private fun LockContent(
             // A shade at the bottom, where the time and date sit: dark under white text, light under black text
             val shade = if (bottomLight) Color.White else Color.Black
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.45f to Color.Transparent, 0.8f to shade.copy(alpha = 0.35f), 1f to shade.copy(alpha = 0.5f))))
-            LockFace(live, showMusic, showEvent, showCounts, if (bottomLight) Color.Black else Color.White, topLight, appIcons, weather, showSteps, showCharging, accent, showAlarm)
+            LockFace(live, showMusic, showEvent, showCounts, if (bottomLight) Color.Black else Color.White, topLight, bottomLight, appIcons, weather, showSteps, showCharging, accent, showAlarm, replyKey, onReplyKeyChange, onOpenNotification)
         }
     }
 }
 
 @Composable
 private fun LockFace(
-    live: LiveInfo, showMusic: Boolean, showEvent: Boolean, showCounts: Boolean, ink: Color, topLight: Boolean, appIcons: Boolean,
-    weather: com.winlauncher.app.core.WeatherRepository?, showSteps: Boolean, showCharging: Boolean, accent: Color, showAlarm: Boolean
+    live: LiveInfo, showMusic: Boolean, showEvent: Boolean, showCounts: Boolean, ink: Color, topLight: Boolean, bottomLight: Boolean, appIcons: Boolean,
+    weather: com.winlauncher.app.core.WeatherRepository?, showSteps: Boolean, showCharging: Boolean, accent: Color, showAlarm: Boolean,
+    replyKey: String?, onReplyKeyChange: (String?) -> Unit, onOpenNotification: (NotifItem) -> Unit
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -440,29 +511,83 @@ private fun LockFace(
             }
         }
 
+        val allItems by NotificationHub.items.collectAsState()
+        val notifs = remember(allItems, context.packageName) {
+            allItems.filter { it.packageName != context.packageName && !it.media }.take(20)
+        }
+        val density = LocalDensity.current
+        val imeOpen = WindowInsets.ime.getBottom(density) > 0
+        var showNotifs by remember { mutableStateOf(true) }
+        val musicVisible = showMusic && song != null && songKey != dismissed
+
+        // If the notification being replied to disappears (sent or dismissed), close reply mode
+        LaunchedEffect(notifs, replyKey) {
+            if (replyKey != null && notifs.none { it.key == replyKey }) onReplyKeyChange(null)
+        }
+
         Column(
             Modifier
-                .align(Alignment.BottomStart)
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.statusBars)
                 .windowInsetsPadding(WindowInsets.navigationBars)
-                .padding(start = 22.dp, end = 22.dp, bottom = 46.dp)
+                .imePadding()
+                .padding(
+                    start = 22.dp,
+                    end = 22.dp,
+                    top = if (musicVisible) 118.dp else 20.dp,
+                    bottom = if (imeOpen) 12.dp else 46.dp
+                ),
+            verticalArrangement = Arrangement.Bottom
         ) {
-            BasicText(time, style = lockText(92, FontWeight.ExtraLight, ink))
-            val battery = live.battery
-            if (showCharging && battery != null && battery.charging) ChargingLine(live, battery.level, battery.full, now, ink)
-            BasicText(weekday, style = lockText(21, FontWeight.Light, ink))
-            BasicText(day, style = lockText(21, FontWeight.Light, ink))
-            // The next alarm, when it rings within a day
-            val alarmAt = live.nextAlarmMs
-            val alarm = if (showAlarm && alarmAt != null && alarmAt > now && alarmAt - now < 24 * 3600_000L)
-                SimpleDateFormat(if (DateFormat.is24HourFormat(context)) "H:mm" else "h:mm a", locale).format(Date(alarmAt)) else null
-            WeatherSteps(weather, if (showSteps) live.stepsToday else null, alarm, ink)
-            val event = live.nextEvent
-            if (showEvent && event != null && event.startMs - now < 24 * 3600_000L && (event.endMs > now || event.allDay)) {
-                Spacer(Modifier.height(14.dp))
-                BasicText(event.title, style = lockText(15, FontWeight.SemiBold, ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                BasicText(eventWhen(context, event.startMs, event.endMs, event.allDay, event.location, now), style = lockText(15, color = ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if ((showNotifs || replyKey != null) && notifs.isNotEmpty()) {
+                val visibleNotifs = if (replyKey != null) {
+                    notifs.filter { it.key == replyKey }.ifEmpty { notifs }
+                } else notifs
+                LazyColumn(
+                    modifier = Modifier.weight(1f, fill = false).fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom)
+                ) {
+                    items(visibleNotifs, key = { it.key }) { item ->
+                        LockNotifCard(
+                            item = item,
+                            now = now,
+                            ink = ink,
+                            lightBg = bottomLight,
+                            accent = accent,
+                            appIcons = appIcons,
+                            replying = replyKey == item.key,
+                            onStartReply = { onReplyKeyChange(item.key) },
+                            onCloseReply = { onReplyKeyChange(null) },
+                            onOpen = { onOpenNotification(item) },
+                            onDismiss = {
+                                if (replyKey == item.key) onReplyKeyChange(null)
+                                NotificationHub.dismiss(item.key)
+                            }
+                        )
+                    }
+                }
+                if (!imeOpen) Spacer(Modifier.height(14.dp))
             }
-            if (showCounts) Counts(ink, appIcons)
+
+            if (!imeOpen) {
+                BasicText(time, style = lockText(92, FontWeight.ExtraLight, ink))
+                val battery = live.battery
+                if (showCharging && battery != null && battery.charging) ChargingLine(live, battery.level, battery.full, now, ink)
+                BasicText(weekday, style = lockText(21, FontWeight.Light, ink))
+                BasicText(day, style = lockText(21, FontWeight.Light, ink))
+                // The next alarm, when it rings within a day
+                val alarmAt = live.nextAlarmMs
+                val alarm = if (showAlarm && alarmAt != null && alarmAt > now && alarmAt - now < 24 * 3600_000L)
+                    SimpleDateFormat(if (DateFormat.is24HourFormat(context)) "H:mm" else "h:mm a", locale).format(Date(alarmAt)) else null
+                WeatherSteps(weather, if (showSteps) live.stepsToday else null, alarm, ink)
+                val event = live.nextEvent
+                if (showEvent && event != null && event.startMs - now < 24 * 3600_000L && (event.endMs > now || event.allDay)) {
+                    Spacer(Modifier.height(14.dp))
+                    BasicText(event.title, style = lockText(15, FontWeight.SemiBold, ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    BasicText(eventWhen(context, event.startMs, event.endMs, event.allDay, event.location, now), style = lockText(15, color = ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (showCounts) Counts(ink, appIcons, onToggle = { if (replyKey == null) showNotifs = !showNotifs })
+            }
         }
 
         // While charging: a thin bar near the bottom, filled to the charge in the accent colour. Kept above the gesture
@@ -628,13 +753,17 @@ private fun isMask(b: Bitmap): Boolean {
 
 /** Quick status, as on Windows Phone: the apps with unread notifications, each with its count. */
 @Composable
-private fun Counts(ink: Color, appIcons: Boolean) {
+private fun Counts(ink: Color, appIcons: Boolean, onToggle: () -> Unit = {}) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val counts by NotificationHub.counts.collectAsState()
     val top = counts.filter { it.value > 0 && it.key != context.packageName }.entries.sortedByDescending { it.value }.take(5)
     if (top.isEmpty()) return
     Spacer(Modifier.height(16.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(22.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onToggle),
+        horizontalArrangement = Arrangement.spacedBy(22.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
         top.forEach { (pkg, n) ->
             val icon = remember(pkg, appIcons) { quickIcon(context, pkg, appIcons) }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -698,4 +827,237 @@ private fun RingButton(icon: androidx.compose.ui.graphics.vector.ImageVector, de
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center
     ) { Glyph(icon, ink, 17.dp) }
+}
+
+
+private fun lockAgoText(ms: Long, now: Long): String {
+    val min = ((now - ms) / 60_000L).coerceAtLeast(0L)
+    return when {
+        min < 1 -> tr("now")
+        min < 60 -> tr("{0} min", min)
+        min < 24 * 60 -> "${min / 60} h"
+        min < 48 * 60 -> tr("yesterday")
+        else -> SimpleDateFormat("d MMM", Locale.getDefault()).format(Date(ms))
+    }
+}
+
+/**
+ * Flat Metro-style notification card on the lock screen.
+ * Tapping a replyable notification opens an inline reply field directly on the lock screen;
+ * tapping a non-reply notification (or the open icon) lifts the curtain and opens the app.
+ */
+@Composable
+private fun LockNotifCard(
+    item: NotifItem,
+    now: Long,
+    ink: Color,
+    lightBg: Boolean,
+    accent: Color,
+    appIcons: Boolean,
+    replying: Boolean,
+    onStartReply: () -> Unit,
+    onCloseReply: () -> Unit,
+    onOpen: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    val icon = remember(item.packageName, appIcons) { quickIcon(context, item.packageName, appIcons) }
+    val appName = remember(item.packageName) {
+        runCatching {
+            val pm = context.packageManager
+            pm.getApplicationLabel(pm.getApplicationInfo(item.packageName, 0)).toString()
+        }.getOrNull()
+    }
+    val cardBg = if (lightBg) Color.White.copy(alpha = 0.56f) else Color.Black.copy(alpha = 0.34f)
+    val barColor = ink.copy(alpha = 0.9f)
+    var replyText by remember(item.key) { mutableStateOf("") }
+    var sendFailed by remember(item.key) { mutableStateOf(false) }
+    val focusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(replying) {
+        if (replying) {
+            delay(80L)
+            runCatching { focusRequester.requestFocus() }
+            keyboard?.show()
+        }
+    }
+
+    fun sendReply() {
+        val clean = replyText.trim()
+        if (clean.isEmpty()) return
+        if (NotificationHub.reply(context, item.key, clean)) {
+            replyText = ""
+            sendFailed = false
+            focusManager.clearFocus()
+            keyboard?.hide()
+            onCloseReply()
+        } else {
+            sendFailed = true
+        }
+    }
+
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min)
+            .background(cardBg)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) {
+                when {
+                    item.canReply && !replying -> onStartReply()
+                    !item.canReply -> onOpen()
+                }
+            }
+    ) {
+        Box(
+            Modifier
+                .width(3.dp)
+                .fillMaxHeight()
+                .background(barColor)
+        )
+        Column(
+            Modifier
+                .weight(1f)
+                .padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 10.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                when {
+                    icon.glyph != null -> Glyph(icon.glyph, ink, 15.dp)
+                    icon.mono != null -> Image(icon.mono, null, Modifier.size(16.dp), colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(ink))
+                    icon.full != null -> Image(icon.full, null, Modifier.size(16.dp))
+                }
+                Spacer(Modifier.width(6.dp))
+                BasicText(
+                    listOfNotNull(appName, lockAgoText(item.postedAt, now)).joinToString(" · "),
+                    style = lockText(12, color = ink.copy(alpha = 0.8f)),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (item.canReply) {
+                    Box(
+                        Modifier
+                            .size(32.dp)
+                            .semantics { contentDescription = tr("Open") }
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = onOpen
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) { Glyph(Glyphs.open, ink.copy(alpha = 0.8f), 14.dp) }
+                }
+                if (item.clearable) {
+                    Box(
+                        Modifier
+                            .size(32.dp)
+                            .semantics { contentDescription = tr("Dismiss") }
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = onDismiss
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) { Glyph(Glyphs.close, ink.copy(alpha = 0.75f), 13.dp) }
+                }
+            }
+            if (item.title.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
+                BasicText(
+                    item.title,
+                    style = lockText(15, FontWeight.SemiBold, ink),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (item.text.isNotBlank()) {
+                BasicText(
+                    item.text,
+                    style = lockText(14, color = ink.copy(alpha = 0.9f)),
+                    maxLines = if (replying) 5 else 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (item.canReply && !replying) {
+                Spacer(Modifier.height(5.dp))
+                BasicText(
+                    tr("reply"),
+                    style = lockText(13, FontWeight.SemiBold, ink),
+                    modifier = Modifier
+                        .semantics { contentDescription = tr("Reply to {0}", item.title) }
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onStartReply
+                        )
+                )
+            }
+            if (item.canReply && replying) {
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    BasicTextField(
+                        value = replyText,
+                        onValueChange = { replyText = it; sendFailed = false },
+                        textStyle = textStyle(15, color = Color(0xFF111111)),
+                        cursorBrush = SolidColor(accent),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { sendReply() }),
+                        maxLines = 4,
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(focusRequester)
+                            .semantics { contentDescription = tr("Reply to {0}", item.title) },
+                        decorationBox = { inner ->
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .background(Color.White.copy(alpha = 0.94f))
+                                    .padding(horizontal = 10.dp, vertical = 9.dp)
+                            ) {
+                                if (replyText.isEmpty()) {
+                                    BasicText(tr("type a reply"), style = textStyle(15, color = Color(0xFF666666)))
+                                }
+                                inner()
+                            }
+                        }
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        Modifier
+                            .size(38.dp)
+                            .border(2.dp, ink, CircleShape)
+                            .semantics { contentDescription = tr("Send") }
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { sendReply() },
+                        contentAlignment = Alignment.Center
+                    ) { Glyph(Glyphs.send, ink, 16.dp) }
+                    Spacer(Modifier.width(4.dp))
+                    Box(
+                        Modifier
+                            .size(34.dp)
+                            .semantics { contentDescription = tr("Close") }
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {
+                                focusManager.clearFocus()
+                                keyboard?.hide()
+                                onCloseReply()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) { Glyph(Glyphs.close, ink.copy(alpha = 0.85f), 14.dp) }
+                }
+                if (sendFailed) {
+                    Spacer(Modifier.height(4.dp))
+                    BasicText(tr("Could not send"), style = lockText(12, color = ink))
+                }
+            }
+        }
+    }
 }
