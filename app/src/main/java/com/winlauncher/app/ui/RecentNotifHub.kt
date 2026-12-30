@@ -1,9 +1,21 @@
 package com.winlauncher.app.ui
 
+import android.app.ActivityManager
+import android.app.usage.UsageStatsManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
+import android.provider.Settings
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,6 +39,7 @@ import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -38,12 +51,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -51,8 +67,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -66,13 +85,19 @@ import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import com.winlauncher.app.core.AppItem
 import com.winlauncher.app.core.AppRepository
+import com.winlauncher.app.core.LiveInfo
+import com.winlauncher.app.core.StorageBreakdown
 import com.winlauncher.app.core.tr
 import com.winlauncher.app.data.LauncherState
 import com.winlauncher.app.service.LatestNote
 import com.winlauncher.app.service.NotifItem
 import com.winlauncher.app.service.NotificationHub
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
@@ -88,15 +113,98 @@ private fun hubAgo(ms: Long, now: Long): String {
     }
 }
 
+private fun fmtUsage(ms: Long): String {
+    val totalMin = (ms / 60_000L).coerceAtLeast(0L)
+    val h = totalMin / 60L
+    val m = totalMin % 60L
+    return when {
+        h > 0 && m > 0 -> "${h}j ${m}m"
+        h > 0 -> "${h}j"
+        totalMin >= 1 -> "${totalMin} mnt"
+        else -> "<1 mnt"
+    }
+}
+
+/** Pulls a rich vibrant dominant color out of an app icon bitmap (falls back to accent). */
+private fun dominantIconColor(img: ImageBitmap, fallback: Color): Color = runCatching {
+    val src = img.asAndroidBitmap()
+    val small = Bitmap.createScaledBitmap(src, 16, 16, true)
+    var rSum = 0.0
+    var gSum = 0.0
+    var bSum = 0.0
+    var wSum = 0.0
+    val hsv = FloatArray(3)
+    for (y in 0 until small.height) {
+        for (x in 0 until small.width) {
+            val c = small.getPixel(x, y)
+            if (android.graphics.Color.alpha(c) < 160) continue
+            android.graphics.Color.colorToHSV(c, hsv)
+            // Favor vivid, non-white, non-black icon pixels
+            val weight = hsv[1].toDouble() * hsv[1] * (1.0 - abs(hsv[2] - 0.55)).coerceAtLeast(0.15)
+            if (weight < 0.04) continue
+            rSum += android.graphics.Color.red(c) * weight
+            gSum += android.graphics.Color.green(c) * weight
+            bSum += android.graphics.Color.blue(c) * weight
+            wSum += weight
+        }
+    }
+    if (wSum < 0.5) fallback else {
+        val out = Color((rSum / wSum).toInt().coerceIn(0, 255), (gSum / wSum).toInt().coerceIn(0, 255), (bSum / wSum).toInt().coerceIn(0, 255))
+        if (out.luminance() < 0.05f) fallback else out
+    }
+}.getOrDefault(fallback)
+
+private data class AppUsageInfo(val todayMs: Long, val lastUsedMs: Long)
+
+private fun readTodayUsage(context: Context): Map<String, AppUsageInfo> {
+    if (!StorageBreakdown.hasAccess(context)) return emptyMap()
+    return runCatching {
+        val usm = context.getSystemService(UsageStatsManager::class.java) ?: return emptyMap()
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val list = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, cal.timeInMillis, System.currentTimeMillis()) ?: return emptyMap()
+        val out = HashMap<String, AppUsageInfo>()
+        for (u in list) {
+            val prev = out[u.packageName]
+            val fg = (prev?.todayMs ?: 0L) + u.totalTimeInForeground
+            val last = maxOf(prev?.lastUsedMs ?: 0L, u.lastTimeUsed)
+            if (fg > 0L || last > 0L) out[u.packageName] = AppUsageInfo(fg, last)
+        }
+        out
+    }.getOrDefault(emptyMap())
+}
+
+private data class HubTelemetry(val ramUsedPct: Int, val ramFreeText: String)
+
+private fun readHubTelemetry(context: Context): HubTelemetry? = runCatching {
+    val am = context.getSystemService(ActivityManager::class.java) ?: return null
+    val info = ActivityManager.MemoryInfo()
+    am.getMemoryInfo(info)
+    if (info.totalMem <= 0L) return null
+    val usedPct = (((info.totalMem - info.availMem).toFloat() / info.totalMem) * 100f).toInt().coerceIn(0, 100)
+    val freeGb = info.availMem / 1_000_000_000.0
+    val freeTxt = if (freeGb >= 1.0) String.format(Locale.getDefault(), "%.1f GB", freeGb)
+    else "${(info.availMem / 1_000_000L).coerceAtLeast(0L)} MB"
+    HubTelemetry(usedPct, freeTxt)
+}.getOrNull()
+
 /**
- * Swipe-right Activity Hub:
- * - Hero (upper ~55–60%): iPhone-style swipeable App Switcher card carousel with live previews.
- * - Bottom: Single compact horizontal swipeable "follow up" notification row with inline reply.
+ * Modern Ambient Glass Activity Hub (swipe RIGHT from Start):
+ * - Cross-fading ambient aura tinted with the centered app's real icon color
+ * - 3D depth-scaled Recent Apps card deck with real UsageStats screen-time bars & live previews
+ * - Quick-jump glowing mini-icon dock
+ * - Live RAM / Battery / Storage telemetry bento strip
+ * - Compact single-row swipeable "follow up" notification bar with inline reply
  */
 @Composable
 fun RecentNotifHubPage(
     state: LauncherState,
     repo: AppRepository,
+    live: LiveInfo,
     apps: List<AppItem>,
     active: Boolean,
     actions: LauncherActions,
@@ -104,6 +212,7 @@ fun RecentNotifHubPage(
 ) {
     val p = LocalPalette.current
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val imeOpen = WindowInsets.ime.getBottom(density) > 0
     val byKey = remember(apps) { apps.associateBy { it.key } }
@@ -121,66 +230,94 @@ fun RecentNotifHubPage(
     var replyKey by remember { mutableStateOf<String?>(null) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
-    LaunchedEffect(active) {
+    // Cache dominant icon colors per app key for buttery 60fps ambient transitions
+    val colorCache = remember { mutableStateMapOf<String, Color>() }
+    var usageMap by remember { mutableStateOf<Map<String, AppUsageInfo>>(emptyMap()) }
+    var telemetry by remember { mutableStateOf(readHubTelemetry(context)) }
+
+    LaunchedEffect(active, state.resumeSignal) {
         if (!active) return@LaunchedEffect
+        usageMap = withContext(Dispatchers.IO) { readTodayUsage(context) }
         while (true) {
             now = System.currentTimeMillis()
-            delay(30_000L)
+            telemetry = withContext(Dispatchers.IO) { readHubTelemetry(context) }
+            delay(10_000L)
         }
     }
     LaunchedEffect(notifs, replyKey) {
         if (replyKey != null && notifs.none { it.key == replyKey }) replyKey = null
     }
 
-    val panelBg = if (p.dark) Color(0xFF151A23) else Color(0xFFF3F5F8)
-    val borderColor = if (p.dark) Color.White.copy(alpha = 0.09f) else Color.Black.copy(alpha = 0.07f)
+    val recentsPager = rememberPagerState(pageCount = { recentApps.size.coerceAtLeast(1) })
+    val focusedApp = recentApps.getOrNull(recentsPager.currentPage)
+    val rawAura = focusedApp?.let { colorCache[it.key] } ?: p.accent
+    val auraColor by animateColorAsState(rawAura, animationSpec = tween(420), label = "hubAura")
+
+    val panelBg = if (p.dark) Color(0xCC141922) else Color(0xE8F3F5F8)
+    val borderColor = if (p.dark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.07f)
+    val maxUsageMs = remember(usageMap, recentApps) {
+        recentApps.maxOfOrNull { usageMap[it.packageName]?.todayMs ?: 0L }?.coerceAtLeast(60_000L) ?: 60_000L
+    }
 
     Box(Modifier.fillMaxSize().background(p.bg)) {
+        // Dynamic ambient radial aura glow following the centered card's icon color!
+        if (p.dark) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to auraColor.copy(alpha = 0.28f),
+                            0.38f to auraColor.copy(alpha = 0.10f),
+                            0.72f to Color.Transparent
+                        )
+                    )
+            )
+        }
+
         Column(Modifier.fillMaxSize().imePadding()) {
             Spacer(Modifier.windowInsetsTopHeight(WindowInsets.topBar))
 
             // Header
             Row(
-                Modifier.fillMaxWidth().padding(start = 18.dp, end = 12.dp, top = (state.topSpace / 2).dp + 4.dp, bottom = 8.dp),
+                Modifier.fillMaxWidth().padding(start = 18.dp, end = 12.dp, top = (state.topSpace / 2).dp + 4.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Column {
                     BasicText(tr("Activity"), style = textStyle(26, FontWeight.Light, p.fg))
-                    if (recentApps.isNotEmpty()) {
-                        Spacer(Modifier.width(8.dp))
-                        Box(
-                            Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(if (p.dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f))
-                                .padding(horizontal = 8.dp, vertical = 2.dp)
-                        ) {
-                            BasicText("${recentApps.size}", style = textStyle(11, FontWeight.SemiBold, p.muted))
-                        }
+                    if (focusedApp != null) {
+                        BasicText(
+                            "${recentsPager.currentPage + 1}/${recentApps.size} · ${state.customs[focusedApp.key]?.label ?: focusedApp.label}",
+                            style = textStyle(11, FontWeight.Normal, p.muted),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
                 Row(
                     Modifier
                         .clip(RoundedCornerShape(50))
-                        .background(if (p.dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f))
+                        .background(if (p.dark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.06f))
+                        .border(1.dp, borderColor, RoundedCornerShape(50))
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onBackToStart)
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .padding(horizontal = 13.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     BasicText(tr("Start"), style = textStyle(12, FontWeight.SemiBold, p.fg))
                     Spacer(Modifier.width(4.dp))
-                    Glyph(Glyphs.right, p.accent, 14.dp)
+                    Glyph(Glyphs.right, auraColor, 14.dp)
                 }
             }
 
-            // === HERO: iPhone-style swipeable half-screen Recent Apps deck ===
             if (!imeOpen && replyKey == null) {
+                // === HERO: Modern 3D Ambient Glass Recent Apps Deck ===
                 if (recentApps.isEmpty()) {
                     Box(
                         Modifier
-                            .weight(1f)
                             .fillMaxWidth()
-                            .padding(horizontal = 24.dp, vertical = 20.dp)
+                            .height(240.dp)
+                            .padding(horizontal = 20.dp, vertical = 14.dp)
                             .clip(RoundedCornerShape(24.dp))
                             .background(panelBg)
                             .border(1.dp, borderColor, RoundedCornerShape(24.dp)),
@@ -189,78 +326,141 @@ fun RecentNotifHubPage(
                         BasicText(tr("Nothing here yet."), style = textStyle(15, color = p.muted))
                     }
                 } else {
-                    val recentsPager = rememberPagerState(pageCount = { recentApps.size })
-                    Column(
-                        Modifier.weight(1f).fillMaxWidth(),
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        HorizontalPager(
-                            state = recentsPager,
-                            contentPadding = PaddingValues(horizontal = 42.dp),
-                            pageSpacing = 12.dp,
-                            modifier = Modifier.weight(1f).fillMaxWidth()
-                        ) { page ->
-                            val app = recentApps[page]
-                            val pageOffset = ((recentsPager.currentPage - page) + recentsPager.currentPageOffsetFraction).let { abs(it).coerceIn(0f, 1f) }
-                            val scale = 1f - 0.09f * pageOffset
-                            val alpha = 1f - 0.30f * pageOffset
-                            val unread = counts[app.packageName] ?: 0
-                            val appNote = latest[app.packageName]
+                    HorizontalPager(
+                        state = recentsPager,
+                        contentPadding = PaddingValues(horizontal = 30.dp),
+                        pageSpacing = 10.dp,
+                        modifier = Modifier.weight(1f).fillMaxWidth()
+                    ) { page ->
+                        val app = recentApps[page]
+                        val signedOffset = (recentsPager.currentPage - page) + recentsPager.currentPageOffsetFraction
+                        val dist = abs(signedOffset).coerceIn(0f, 1f)
+                        val scale = 1f - 0.10f * dist
+                        val alpha = 1f - 0.32f * dist
+                        val rotY = (signedOffset * -10f).coerceIn(-12f, 12f)
+                        val unread = counts[app.packageName] ?: 0
+                        val appNote = latest[app.packageName]
+                        val usage = usageMap[app.packageName]
 
-                            IphoneAppCard(
-                                app = app,
-                                label = state.customs[app.key]?.label ?: app.label,
-                                unread = unread,
-                                note = appNote,
-                                now = now,
-                                repo = repo,
-                                state = state,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(vertical = 8.dp)
-                                    .graphicsLayer {
-                                        scaleX = scale
-                                        scaleY = scale
-                                        this.alpha = alpha
-                                    },
-                                onOpen = { actions.openApp(app) },
-                                onReply = if (appNote?.canReply == true && appNote.key.isNotEmpty()) {
-                                    { replyKey = appNote.key }
-                                } else null
-                            )
+                        val icon by produceState<ImageBitmap?>(null, app.key, state.iconPack, state.customs[app.key]?.icon) {
+                            value = repo.icon(app, false, 240, state.iconPack, state.customs[app.key]?.icon)
                         }
-                        Spacer(Modifier.height(8.dp))
-                        // Compact iPhone-style page dots + position
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 24.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            val dots = minOf(recentApps.size, 8)
-                            val activeDot = recentsPager.currentPage.coerceIn(0, dots - 1)
-                            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                                repeat(dots) { idx ->
-                                    Box(
-                                        Modifier
-                                            .size(width = if (idx == activeDot) 16.dp else 5.dp, height = 5.dp)
-                                            .clip(CircleShape)
-                                            .background(if (idx == activeDot) p.accent else p.muted.copy(alpha = 0.35f))
+                        LaunchedEffect(icon) {
+                            if (icon != null && app.key !in colorCache) {
+                                val bmp = icon!!
+                                colorCache[app.key] = withContext(Dispatchers.Default) { dominantIconColor(bmp, p.accent) }
+                            }
+                        }
+                        val cardAccent = colorCache[app.key] ?: p.accent
+
+                        ModernAppDeckCard(
+                            label = state.customs[app.key]?.label ?: app.label,
+                            icon = icon,
+                            fillsTile = state.customs[app.key]?.fillsTile == true,
+                            cardAccent = cardAccent,
+                            unread = unread,
+                            note = appNote,
+                            usage = usage,
+                            maxUsageMs = maxUsageMs,
+                            now = now,
+                            dark = p.dark,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(vertical = 10.dp)
+                                .graphicsLayer {
+                                    scaleX = scale
+                                    scaleY = scale
+                                    this.alpha = alpha
+                                    rotationY = rotY
+                                    cameraDistance = 12f * density.density
+                                    transformOrigin = TransformOrigin(0.5f, 0.5f)
+                                },
+                            onOpen = { actions.openApp(app) },
+                            onReply = if (appNote?.canReply == true && appNote.key.isNotEmpty()) {
+                                { replyKey = appNote.key }
+                            } else null,
+                            onInfo = {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${app.packageName}"))
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                     )
                                 }
                             }
-                            Spacer(Modifier.width(10.dp))
-                            BasicText("${recentsPager.currentPage + 1} / ${recentApps.size}", style = textStyle(11, FontWeight.SemiBold, p.muted))
+                        )
+                    }
+
+                    // === Quick-Jump Glowing Mini-Icon Dock ===
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 20.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        recentApps.forEachIndexed { idx, app ->
+                            val selected = idx == recentsPager.currentPage
+                            val icon by produceState<ImageBitmap?>(null, app.key, state.iconPack, state.customs[app.key]?.icon) {
+                                value = repo.icon(app, false, 128, state.iconPack, state.customs[app.key]?.icon)
+                            }
+                            val cAccent = colorCache[app.key] ?: p.accent
+                            val boxSize by animateDpAsState(if (selected) 46.dp else 38.dp, spring(stiffness = 480f), label = "dockSz")
+                            Box(
+                                Modifier
+                                    .size(boxSize)
+                                    .clip(RoundedCornerShape(if (selected) 14.dp else 11.dp))
+                                    .background(if (selected) cAccent.copy(alpha = 0.25f) else (if (p.dark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.05f)))
+                                    .border(
+                                        width = if (selected) 2.dp else 1.dp,
+                                        color = if (selected) cAccent else borderColor,
+                                        shape = RoundedCornerShape(if (selected) 14.dp else 11.dp)
+                                    )
+                                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                        scope.launch { recentsPager.animateScrollToPage(idx) }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                icon?.let { SquareIcon(it, state.customs[app.key]?.fillsTile == true, if (selected) 30.dp else 24.dp, true) }
+                            }
                         }
+                    }
+                }
+
+                // === Live System Telemetry Bento Strip (RAM / Battery / Storage) ===
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val ramTxt = telemetry?.ramFreeText ?: "--"
+                    val ramPct = telemetry?.ramUsedPct ?: 0
+                    val bat = live.battery
+                    val batTxt = bat?.let { "${it.level}%" } ?: "--"
+                    val batSub = if (bat != null) {
+                        val chg = if (bat.charging) "⚡ " else ""
+                        "$chg${String.format(Locale.getDefault(), "%.0f°C", bat.tempC)}"
+                    } else tr("battery")
+                    val st = live.storage
+                    val freeGbTxt = st?.let { String.format(Locale.getDefault(), "%.1f GB", it.freeBytes / 1_000_000_000.0) } ?: "--"
+
+                    TelemetryPill("RAM", ramTxt, "$ramPct% ${tr("In use").lowercase()}", auraColor, panelBg, borderColor, Modifier.weight(1f)) {
+                        state.innerApp = com.winlauncher.app.data.InnerApp.Storage
+                    }
+                    TelemetryPill(tr("Battery"), batTxt, batSub, if (bat?.charging == true) Color(0xFF4ADE80) else auraColor, panelBg, borderColor, Modifier.weight(1f)) {
+                        state.innerApp = com.winlauncher.app.data.InnerApp.Battery
+                    }
+                    TelemetryPill(tr("Storage"), freeGbTxt, tr("free"), auraColor, panelBg, borderColor, Modifier.weight(1f)) {
+                        state.innerApp = com.winlauncher.app.data.InnerApp.Storage
                     }
                 }
             } else {
                 Spacer(Modifier.weight(1f))
             }
 
-            // === BOTTOM: Single compact row "Follow up" swipeable notification bar ===
-            Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 10.dp)) {
+            // === BOTTOM: Compact Single-Row Follow-Up Notification Bar ===
+            Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 10.dp)) {
                 Row(
-                    Modifier.fillMaxWidth().padding(bottom = 6.dp, start = 2.dp, end = 2.dp),
+                    Modifier.fillMaxWidth().padding(bottom = 5.dp, start = 2.dp, end = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -271,10 +471,10 @@ fun RecentNotifHubPage(
                             Box(
                                 Modifier
                                     .clip(RoundedCornerShape(50))
-                                    .background(p.accent.copy(alpha = 0.2f))
+                                    .background(auraColor.copy(alpha = 0.22f))
                                     .padding(horizontal = 7.dp, vertical = 1.dp)
                             ) {
-                                BasicText("${notifs.size}", style = textStyle(10, FontWeight.SemiBold, p.accentText))
+                                BasicText("${notifs.size}", style = textStyle(10, FontWeight.SemiBold, p.fg))
                             }
                         }
                     }
@@ -299,7 +499,7 @@ fun RecentNotifHubPage(
                             .clip(RoundedCornerShape(12.dp))
                             .background(panelBg)
                             .border(1.dp, borderColor, RoundedCornerShape(12.dp))
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -333,6 +533,7 @@ fun RecentNotifHubPage(
                         CompactFollowUpBar(
                             item = activeItem,
                             now = now,
+                            accent = auraColor,
                             panelBg = panelBg,
                             borderColor = borderColor,
                             replying = true,
@@ -357,6 +558,7 @@ fun RecentNotifHubPage(
                         CompactFollowUpBar(
                             item = item,
                             now = now,
+                            accent = auraColor,
                             panelBg = panelBg,
                             borderColor = borderColor,
                             replying = false,
@@ -375,126 +577,197 @@ fun RecentNotifHubPage(
     }
 }
 
-/** Tall iPhone-style rounded app switcher card with live notification preview & sleek depth. */
 @Composable
-private fun IphoneAppCard(
-    app: AppItem,
+private fun TelemetryPill(
     label: String,
-    unread: Int,
-    note: LatestNote?,
-    now: Long,
-    repo: AppRepository,
-    state: LauncherState,
+    value: String,
+    sub: String,
+    accent: Color,
+    bg: Color,
+    border: Color,
     modifier: Modifier,
-    onOpen: () -> Unit,
-    onReply: (() -> Unit)?
+    onClick: () -> Unit
 ) {
     val p = LocalPalette.current
-    val shape = RoundedCornerShape(24.dp)
-    val icon by produceState<ImageBitmap?>(null, app.key, state.iconPack, state.customs[app.key]?.icon) {
-        value = repo.icon(app, false, 240, state.iconPack, state.customs[app.key]?.icon)
-    }
-    val topBg = if (p.dark) Color(0xFF1F2734) else Color(0xFFFFFFFF)
-    val bottomBg = if (p.dark) Color(0xFF12161E) else Color(0xFFEAEFF5)
-    val borderColor = if (p.dark) Color.White.copy(alpha = 0.13f) else Color.Black.copy(alpha = 0.08f)
-
     Column(
         modifier
-            .clip(shape)
-            .background(Brush.verticalGradient(listOf(topBg, bottomBg)))
-            .border(1.dp, borderColor, shape)
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onOpen)
-            .padding(16.dp),
-        verticalArrangement = Arrangement.SpaceBetween
+            .clip(RoundedCornerShape(14.dp))
+            .background(bg)
+            .border(1.dp, border, RoundedCornerShape(14.dp))
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 9.dp)
     ) {
-        // Card header: icon + name + unread badge
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(6.dp).clip(CircleShape).background(accent))
+            Spacer(Modifier.width(5.dp))
+            BasicText(label, style = textStyle(10, FontWeight.SemiBold, p.muted), maxLines = 1)
+        }
+        Spacer(Modifier.height(3.dp))
+        BasicText(value, style = textStyle(15, FontWeight.SemiBold, p.fg), maxLines = 1)
+        BasicText(sub, style = textStyle(10, color = p.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** Modern vibrant glass card derived from the app's real icon color + live screen time & notifications. */
+@Composable
+private fun ModernAppDeckCard(
+    label: String,
+    icon: ImageBitmap?,
+    fillsTile: Boolean,
+    cardAccent: Color,
+    unread: Int,
+    note: LatestNote?,
+    usage: AppUsageInfo?,
+    maxUsageMs: Long,
+    now: Long,
+    dark: Boolean,
+    modifier: Modifier,
+    onOpen: () -> Unit,
+    onReply: (() -> Unit)?,
+    onInfo: () -> Unit
+) {
+    val shape = RoundedCornerShape(26.dp)
+    val ink = if (dark) Color(0xFFF5F7FB) else Color(0xFF11151C)
+    val muted = if (dark) Color(0xFFC0CAD8).copy(alpha = 0.78f) else Color(0xFF4B5563)
+    val onAccent = MiniOsColors.inkOn(cardAccent)
+
+    Box(
+        modifier
+            .clip(shape)
+            .background(
+                Brush.linearGradient(
+                    if (dark) listOf(cardAccent.copy(alpha = 0.42f), Color(0xFF151A24), Color(0xFF0E1219))
+                    else listOf(cardAccent.copy(alpha = 0.25f), Color.White, Color(0xFFF1F5F9))
+                )
+            )
+            .border(1.2.dp, cardAccent.copy(alpha = if (dark) 0.48f else 0.35f), shape)
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onOpen)
+    ) {
+        // Oversized subtle watermark icon for rich visual depth (zero empty slab look!)
+        icon?.let {
             Box(
                 Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (p.dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.05f)),
-                contentAlignment = Alignment.Center
+                    .align(Alignment.TopEnd)
+                    .padding(top = 12.dp, end = 6.dp)
+                    .alpha(if (dark) 0.14f else 0.10f)
+                    .graphicsLayer { rotationZ = -10f }
             ) {
-                icon?.let { SquareIcon(it, state.customs[app.key]?.fillsTile == true, 28.dp, true) }
-            }
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                BasicText(label, style = textStyle(16, FontWeight.SemiBold, p.fg), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                BasicText(
-                    if (note != null) hubAgo(note.postedAt, now) else tr("recent"),
-                    style = textStyle(11, color = p.muted),
-                    maxLines = 1
-                )
-            }
-            if (unread > 0) {
-                Box(
-                    Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(p.accent)
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                ) {
-                    BasicText(if (unread > 99) "99+" else "$unread", style = textStyle(11, FontWeight.SemiBold, MiniOsColors.inkOn(p.accent)))
-                }
+                SquareIcon(it, fillsTile, 168.dp, true, radius = 38)
             }
         }
 
-        // Card body: live message preview OR clean centered app showcase
-        if (note != null && (note.title.isNotBlank() || note.text.isNotBlank())) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(if (p.dark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.04f))
-                    .border(1.dp, if (p.dark) Color.White.copy(alpha = 0.07f) else Color.Black.copy(alpha = 0.05f), RoundedCornerShape(14.dp))
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                if (note.title.isNotBlank()) {
-                    BasicText(note.title, style = textStyle(15, FontWeight.SemiBold, p.fg), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                if (note.text.isNotBlank()) {
-                    BasicText(note.text, style = textStyle(13, color = p.fg.copy(alpha = 0.85f)), maxLines = 4, overflow = TextOverflow.Ellipsis)
-                }
-            }
-        } else {
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Column(Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.SpaceBetween) {
+            // Top bar: glossy icon orb + unread pill + app info button
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     Modifier
-                        .size(92.dp)
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(p.accent.copy(alpha = 0.10f)),
+                        .size(56.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(if (dark) Color.Black.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.8f))
+                        .border(1.dp, cardAccent.copy(alpha = 0.5f), RoundedCornerShape(16.dp)),
                     contentAlignment = Alignment.Center
                 ) {
-                    icon?.let { SquareIcon(it, state.customs[app.key]?.fillsTile == true, 64.dp, true, radius = 16) }
+                    icon?.let { SquareIcon(it, fillsTile, 44.dp, true, radius = 12) }
+                }
+                Spacer(Modifier.weight(1f))
+                if (unread > 0) {
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(cardAccent)
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        BasicText(if (unread > 99) "99+" else "$unread baru", style = textStyle(11, FontWeight.SemiBold, onAccent))
+                    }
+                    Spacer(Modifier.width(6.dp))
+                }
+                Box(
+                    Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(if (dark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.06f))
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onInfo),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Glyph(Glyphs.gear, ink.copy(alpha = 0.85f), 16.dp)
                 }
             }
-        }
 
-        // Bottom actions pill row
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(if (p.dark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.07f))
-                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onOpen)
-                    .padding(vertical = 10.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                BasicText(tr("Open"), style = textStyle(13, FontWeight.SemiBold, p.fg))
+            // Middle: bold title + live usage stats OR live notification bubble!
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column {
+                    BasicText(label, style = textStyle(26, FontWeight.SemiBold, ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val meta = buildList {
+                        if (usage != null && usage.lastUsedMs > 0L) add(hubAgo(usage.lastUsedMs, now))
+                        if (usage != null && usage.todayMs > 0L) add("${fmtUsage(usage.todayMs)} hari ini")
+                        if (isEmpty()) add(tr("recent"))
+                    }.joinToString(" · ")
+                    BasicText(meta, style = textStyle(12, FontWeight.Normal, muted), maxLines = 1)
+                }
+
+                // Real screen-time bar (when Usage Access is granted)
+                if (usage != null && usage.todayMs > 0L) {
+                    val frac = (usage.todayMs.toFloat() / maxUsageMs).coerceIn(0.06f, 1f)
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(CircleShape)
+                            .background(if (dark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f))
+                    ) {
+                        Box(Modifier.fillMaxWidth(frac).fillMaxHeight().clip(CircleShape).background(cardAccent))
+                    }
+                }
+
+                // Live notification bubble when present
+                if (note != null && (note.title.isNotBlank() || note.text.isNotBlank())) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (dark) Color.Black.copy(alpha = 0.34f) else Color.White.copy(alpha = 0.72f))
+                            .border(1.dp, cardAccent.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        if (note.title.isNotBlank()) {
+                            BasicText(note.title, style = textStyle(13, FontWeight.SemiBold, ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (note.text.isNotBlank()) {
+                            BasicText(note.text, style = textStyle(12, color = muted), maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
             }
-            if (onReply != null) {
+
+            // Bottom action buttons
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(
                     Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(p.accent)
-                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onReply)
-                        .padding(vertical = 10.dp),
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (onReply == null) cardAccent else (if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)))
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onOpen)
+                        .padding(vertical = 12.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    BasicText(tr("reply").replaceFirstChar { it.uppercase() }, style = textStyle(13, FontWeight.SemiBold, MiniOsColors.inkOn(p.accent)))
+                    BasicText(
+                        tr("Open"),
+                        style = textStyle(14, FontWeight.SemiBold, if (onReply == null) onAccent else ink)
+                    )
+                }
+                if (onReply != null) {
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(cardAccent)
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onReply)
+                            .padding(vertical = 12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        BasicText(tr("reply").replaceFirstChar { it.uppercase() }, style = textStyle(14, FontWeight.SemiBold, onAccent))
+                    }
                 }
             }
         }
@@ -506,6 +779,7 @@ private fun IphoneAppCard(
 private fun CompactFollowUpBar(
     item: NotifItem,
     now: Long,
+    accent: Color,
     panelBg: Color,
     borderColor: Color,
     replying: Boolean,
@@ -565,7 +839,7 @@ private fun CompactFollowUpBar(
                 if (item.canReply && !replying) onStartReply() else if (!item.canReply) onOpen()
             }
     ) {
-        Box(Modifier.width(3.dp).fillMaxHeight().background(p.accent))
+        Box(Modifier.width(3.dp).fillMaxHeight().background(accent))
         Column(Modifier.weight(1f).padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 8.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 appInfo?.let { (_, appIcon) ->
@@ -598,10 +872,10 @@ private fun CompactFollowUpBar(
                         Spacer(Modifier.width(6.dp))
                         BasicText(
                             tr("reply"),
-                            style = textStyle(11, FontWeight.SemiBold, p.accentText),
+                            style = textStyle(11, FontWeight.SemiBold, p.fg),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(p.accent.copy(alpha = 0.14f))
+                                .background(accent.copy(alpha = 0.24f))
                                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onStartReply)
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                         )
@@ -628,7 +902,7 @@ private fun CompactFollowUpBar(
                         value = replyText,
                         onValueChange = { replyText = it; sendFailed = false },
                         textStyle = textStyle(14, color = Color(0xFF111111)),
-                        cursorBrush = SolidColor(p.accent),
+                        cursorBrush = SolidColor(accent),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                         keyboardActions = KeyboardActions(onSend = { send() }),
                         maxLines = 3,
@@ -650,11 +924,11 @@ private fun CompactFollowUpBar(
                     Box(
                         Modifier
                             .size(34.dp)
-                            .border(2.dp, p.accent, CircleShape)
+                            .border(2.dp, accent, CircleShape)
                             .semantics { contentDescription = tr("Send") }
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { send() },
                         contentAlignment = Alignment.Center
-                    ) { Glyph(Glyphs.send, p.accentText, 14.dp) }
+                    ) { Glyph(Glyphs.send, p.fg, 14.dp) }
                     Spacer(Modifier.width(4.dp))
                     Box(
                         Modifier

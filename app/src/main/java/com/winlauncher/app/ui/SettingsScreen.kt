@@ -251,6 +251,7 @@ internal val SETTINGS_INDEX: List<Triple<String, String, String>> = listOf(
     Triple("Music player and album art", "music", "song player album art queue"),
     Triple("Calendar tile and agenda", "calendar", "events agenda calendar"),
     Triple("Action center, quick actions, brightness", "action center", "quick settings toggles brightness notifications pull down"),
+    Triple("Windows Phone status bar", "action center", "status bar bilah status signal wifi battery"),
     Triple("Calculator", "calculator", "calc converter scientific"),
     Triple("Notes", "notes", "note memo"),
     Triple("Storage and memory", "storage", "space clean memory ram"),

@@ -342,6 +342,7 @@ fun LauncherRoot(state: LauncherState, repo: AppRepository, live: LiveInfo, weat
                         RecentNotifHubPage(
                             state = state,
                             repo = repo,
+                            live = live,
                             apps = apps,
                             active = state.visible && state.onboarded && pager.currentPage == 0 &&
                                 !state.settingsOpen && state.editKey == null &&
