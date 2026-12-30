@@ -121,7 +121,7 @@ interface LauncherActions {
 @Composable
 fun LauncherRoot(state: LauncherState, repo: AppRepository, live: LiveInfo, weather: WeatherRepository, actions: LauncherActions) {
     val palette = paletteOf(state.background.resolved(androidx.compose.foundation.isSystemInDarkTheme()), state.accent, miniOs = state.miniOsLook)
-    val pager = rememberPagerState { 2 }
+    val pager = rememberPagerState(initialPage = 1) { 3 }
     val startScroll = rememberScrollState()
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -141,7 +141,7 @@ fun LauncherRoot(state: LauncherState, repo: AppRepository, live: LiveInfo, weat
      * last), then the page turns in. From All apps, or with animations off, it just opens.
      */
     fun openOverStart(tileId: Long?, open: () -> Unit) {
-        if (!state.animations || pager.currentPage != 0 || state.phase != Phase.Idle) { open(); return }
+        if (!state.animations || pager.currentPage != 1 || state.phase != Phase.Idle) { open(); return }
         scope.launch {
             try {
                 state.launchId = tileId
@@ -164,7 +164,7 @@ fun LauncherRoot(state: LauncherState, repo: AppRepository, live: LiveInfo, weat
         if (anyPage) { hadPage[0] = true; return@LaunchedEffect }
         if (!hadPage[0]) return@LaunchedEffect
         hadPage[0] = false
-        state.swingList = !homeClosing[0] && pager.currentPage == 1 && state.phase == Phase.Idle
+        state.swingList = !homeClosing[0] && pager.currentPage == 2 && state.phase == Phase.Idle
         homeClosing[0] = false
         swingIn(state)
     }
@@ -184,7 +184,7 @@ fun LauncherRoot(state: LauncherState, repo: AppRepository, live: LiveInfo, weat
             state.settingsOpen -> state.settingsOpen = false
             state.innerApp != null -> closeInner()
             state.editingId != null -> state.editingId = null
-            pager.currentPage == 1 -> scope.launch { pager.animateScrollToPage(0) }
+            pager.currentPage != 1 -> scope.launch { pager.animateScrollToPage(1) }
             else -> scope.launch { startScroll.animateScrollTo(0) }
         }
     }
@@ -231,8 +231,8 @@ fun LauncherRoot(state: LauncherState, repo: AppRepository, live: LiveInfo, weat
         }
         // Home while Start was in front: back to the top. Coming back from an app: Start stays where it was.
         if (state.homeToTop) {
-            if (pager.currentPage != 0) pager.animateScrollToPage(0) else startScroll.animateScrollTo(0)
-        } else if (pager.currentPage != 0) pager.scrollToPage(0)
+            if (pager.currentPage != 1) pager.animateScrollToPage(1) else startScroll.animateScrollTo(0)
+        } else if (pager.currentPage != 1) pager.scrollToPage(1)
     }
 
     // Back from an app by back (no home intent): the tiles swing back in once Start is really in front (it has
@@ -330,7 +330,7 @@ fun LauncherRoot(state: LauncherState, repo: AppRepository, live: LiveInfo, weat
         BoxWithConstraints(Modifier.fillMaxSize().background(if (wallpaper) Color.Transparent else palette.bg)) {
             val screen = IntSize(constraints.maxWidth, constraints.maxHeight)
             CompositionLocalProvider(LocalScreenSize provides screen) {
-                SideEffect { state.onAppsPage = pager.currentPage == 1 }
+                SideEffect { state.onAppsPage = pager.currentPage == 2 }
                 HorizontalPager(
                     state = pager,
                     userScrollEnabled = state.editingId == null && state.phase == Phase.Idle && state.pickFolder == null && !state.peopleOpen &&
@@ -339,10 +339,22 @@ fun LauncherRoot(state: LauncherState, repo: AppRepository, live: LiveInfo, weat
                     modifier = Modifier.fillMaxSize()
                 ) { page ->
                     if (page == 0) {
+                        RecentNotifHubPage(
+                            state = state,
+                            repo = repo,
+                            apps = apps,
+                            active = state.visible && state.onboarded && pager.currentPage == 0 &&
+                                !state.settingsOpen && state.editKey == null &&
+                                state.pickFolder == null && !state.peopleOpen && state.innerApp == null && !state.actionCenterOpen &&
+                                !state.gamesOpen && !state.photosOpen && state.personCard == null,
+                            actions = actions,
+                            onBackToStart = { scope.launch { pager.animateScrollToPage(1) } }
+                        )
+                    } else if (page == 1) {
                         StartScreen(
                             state = state,
                             // Live tiles and photos move only while Start is really on screen
-                            active = state.visible && state.onboarded && pager.currentPage == 0 &&
+                            active = state.visible && state.onboarded && pager.currentPage == 1 &&
                                 !state.settingsOpen && state.editKey == null &&
                                 state.pickFolder == null && !state.peopleOpen && state.innerApp == null && !state.actionCenterOpen &&
                                 !state.gamesOpen && !state.photosOpen && state.personCard == null,
@@ -353,7 +365,7 @@ fun LauncherRoot(state: LauncherState, repo: AppRepository, live: LiveInfo, weat
                             scroll = startScroll,
                             onTileLaunch = ::launchTile,
                             onOpenApp = actions::openApp,
-                            onOpenApps = { state.editingId = null; scope.launch { pager.animateScrollToPage(1) } },
+                            onOpenApps = { state.editingId = null; scope.launch { pager.animateScrollToPage(2) } },
                             onOpenHomeSettings = actions::openHomeSettings,
                             onDoubleTapEmpty = {
                                 com.winlauncher.app.core.Haptics.play(com.winlauncher.app.core.Feel.Click, com.winlauncher.app.core.HapticArea.Start)
@@ -386,8 +398,8 @@ fun LauncherRoot(state: LauncherState, repo: AppRepository, live: LiveInfo, weat
                             repo = repo,
                             apps = withBuiltIns,
                             listState = listState,
-                            active = pager.currentPage == 1,
-                            onBackToStart = { scope.launch { pager.animateScrollToPage(0) } },
+                            active = pager.currentPage == 2,
+                            onBackToStart = { scope.launch { pager.animateScrollToPage(1) } },
                             onLaunch = actions::openApp,
                             onOpenSettings = { state.settingsOpen = true },
                             onVoice = actions::voiceSearch,
