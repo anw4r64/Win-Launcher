@@ -416,15 +416,16 @@ class MainActivity : ComponentActivity(), LauncherActions {
     override fun onResume() {
         com.winlauncher.app.ui.Idle.touched()
         super.onResume()
-        // Just unlocked from Win Launcher's lock screen onto Start: the tiles swing in, as on Windows Phone 8.1
-        if (com.winlauncher.app.core.LockScreen.consumeUnlocked() && state.animations && state.onboarded &&
-            state.innerApp == null && !state.settingsOpen && state.editKey == null && !state.onAppsPage
-        ) {
-            state.returnPending = true
+        // Just unlocked from Win Launcher's translucent lock screen: Start is already drawn behind
+        // the curtain as it lifts, so keep tiles settled in place instead of resetting to Phase.In
+        // (turnstile 0) and waiting for focus, which caused a blank flash after unlock.
+        if (com.winlauncher.app.core.LockScreen.consumeUnlocked()) {
+            state.swingGen++
+            state.returnPending = false
             state.enterDone = true
             state.swingList = false
-            state.phase = com.winlauncher.app.data.Phase.In
-            lifecycleScope.launch { state.turnstile.snapTo(0f) }
+            state.launchId = null
+            state.phase = com.winlauncher.app.data.Phase.Idle
         }
         state.isDefaultHome = isDefaultHome()
         state.notificationAccess = NotificationHub.isGranted(this)
