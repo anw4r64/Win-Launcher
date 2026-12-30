@@ -41,7 +41,7 @@ import com.winlauncher.app.data.LauncherState
 import com.winlauncher.app.data.LockMethod
 import com.winlauncher.app.data.Person
 import com.winlauncher.app.data.Prefs
-import com.winlauncher.app.data.TileModel
+import com.winlauncher.app.ui.TileModel
 import com.winlauncher.app.service.NotifItem
 import com.winlauncher.app.service.NotificationHub
 import com.winlauncher.app.ui.ActionCenter
