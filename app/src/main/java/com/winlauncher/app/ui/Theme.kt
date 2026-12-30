@@ -67,13 +67,29 @@ fun readable(c: Color, bg: Color, fg: Color): Color {
 fun Background.resolved(systemDark: Boolean): Background =
     if (this == Background.System) (if (systemDark) Background.Dark else Background.Light) else this
 
-fun paletteOf(background: Background, accent: Int): Palette {
+fun paletteOf(background: Background, accent: Int, miniOs: Boolean = false): Palette {
     val dark = background != Background.Light && background != Background.System
     return Palette(
-        bg = if (dark) Color.Black else Color.White,
-        fg = if (dark) Color.White else Color(0xFF111111),
-        muted = if (dark) Color(0xFFA6A6A6) else Color(0xFF595959),
-        outline = if (dark) Color(0xFF5A5A5A) else Color(0xFFC4C4C4),
+        bg = when {
+            dark && miniOs -> MiniOsColors.ObsidianBg
+            dark -> Color.Black
+            else -> Color.White
+        },
+        fg = when {
+            dark && miniOs -> MiniOsColors.TextPrimary
+            dark -> Color.White
+            else -> Color(0xFF111111)
+        },
+        muted = when {
+            dark && miniOs -> MiniOsColors.TextMuted
+            dark -> Color(0xFFA6A6A6)
+            else -> Color(0xFF595959)
+        },
+        outline = when {
+            dark && miniOs -> Color(0xFF2B3240)
+            dark -> Color(0xFF5A5A5A)
+            else -> Color(0xFFC4C4C4)
+        },
         accent = Color(accent),
         dark = dark
     )
@@ -92,6 +108,7 @@ fun textStyle(size: Int, weight: FontWeight = FontWeight.Normal, color: Color) =
 
 /** Accent colours: the 20 of the classic tile palette, then 20 more. */
 val Accents: List<Pair<String, Int>> = listOf(
+    "Mini Blue" to 0xFF5CCCFC, "Mini Lavender" to 0xFFC49CF0,
     "Lime" to 0xFFA4C400, "Green" to 0xFF60A917, "Emerald" to 0xFF008A00, "Teal" to 0xFF00ABA9,
     "Cyan" to 0xFF1BA1E2, "Cobalt" to 0xFF0050EF, "Indigo" to 0xFF6A00FF, "Violet" to 0xFFAA00FF,
     "Pink" to 0xFFF472D0, "Magenta" to 0xFFD80073, "Crimson" to 0xFFA20025, "Red" to 0xFFE51400,

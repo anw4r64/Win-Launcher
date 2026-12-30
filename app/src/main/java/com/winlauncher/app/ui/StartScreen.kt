@@ -187,6 +187,12 @@ sealed interface Face {
     /** A music app's tile while it plays (or is paused): album art, song, and controls. */
     /** [last]: nothing plays, this is the last song (only a play button, which goes on with it). */
     data class Music(val title: String, val artist: String, val playing: Boolean, val art: ImageBitmap?, val last: Boolean = false) : Face
+    /** Mini OS liquid bottom-up battery fill tile. */
+    data class MiniBattery(val battery: com.winlauncher.app.core.BatteryInfo?) : Face
+    /** Mini OS proportional storage treemap tile. */
+    data class MiniStorage(val storage: com.winlauncher.app.core.StorageInfo?) : Face
+    /** Mini OS rain-streak particle hourly weather forecast tile. */
+    data class MiniWeather(val weather: com.winlauncher.app.core.WeatherNow?, val fahrenheit: Boolean, val hasPlace: Boolean) : Face
 }
 
 /** A tile's place on screen (root coordinates) for the wallpaper look's see-through holes. */
@@ -287,7 +293,7 @@ fun StartScreen(
 
     // Tiles whose app is gone (or not loaded yet) stay saved but are not drawn
     val models: List<Pair<Int, TileModel>> = state.tiles.mapIndexedNotNull { i, t ->
-        buildModel(t, byKey, repo, live, weather, if (state.unreadCounts) counts else emptyMap(), latest, now, is24, state.liveTiles, state.folders, state.people, state.stepGoal, state.offApps, state.notes, state.dataLimitMb)
+        buildModel(t, byKey, repo, live, weather, if (state.unreadCounts) counts else emptyMap(), latest, now, is24, state.liveTiles, state.folders, state.people, state.stepGoal, state.offApps, state.notes, state.dataLimitMb, state.miniOsLook)
             ?.let { withCustom(it, state.customs[t.key]) }
             // The tile's own motion, else the one for all tiles (Win Settings > gestures+animations)
             ?.let { it.copy(anim = state.customs[t.key]?.anim ?: state.tileMotion) }
@@ -582,6 +588,16 @@ fun StartScreen(
         ) {
             Spacer(Modifier.windowInsetsTopHeight(WindowInsets.topBar))
             Spacer(Modifier.height(state.topSpace.dp))
+            if (state.miniOsLook) {
+                MiniStartHeader(
+                    live = live,
+                    now = now,
+                    accent = p.accent,
+                    rounded = state.rounded,
+                    active = active,
+                    onTapMemory = { state.innerApp = InnerApp.Storage }
+                )
+            }
             if (!state.isDefaultHome) {
                 DefaultHomeCard(state.rounded, onOpenHomeSettings)
                 Spacer(Modifier.height(16.dp))
@@ -1070,6 +1086,7 @@ private fun TileView(
                         // A small music tile keeps its play/pause ring
                         small && (front is Face.Folder || front is Face.People || front is Face.Music || front is Face.Contact) -> front
                         // Battery, steps, notes, weather...: their value, laid out to fit (see CompactText)
+                        small && (front is Face.MiniBattery || front is Face.MiniStorage || front is Face.MiniWeather) -> front
                         small && front is Face.Text && (front.big != null || front.lines.isNotEmpty()) -> front
                         small -> Face.Iconic((front as? Face.Iconic)?.count ?: 0)
                         else -> front
@@ -1658,7 +1675,10 @@ private fun FaceView(
     // A coloured tile over a picture keeps at least some of its colour, so it can still be told apart
     val tintColour = m.tileColor ?: p.accent
     val ownTint = if (m.tileColor != null) maxOf(tint, 0.35f) else tint
-    val bgModifier = if (face is Face.Widget) {
+    val isMiniDataFace = face is Face.MiniBattery || face is Face.MiniStorage || face is Face.MiniWeather
+    val bgModifier = if (isMiniDataFace) {
+        Modifier.background(MiniOsColors.Surface).border(1.dp, MiniOsColors.Hairline, shape)
+    } else if (face is Face.Widget) {
         // A widget brings its own background (a tile colour picked for it still shows behind)
         if (m.tileColor != null) Modifier.background(m.tileColor) else Modifier
     } else if (m.tileColor != null && !(state.seeThroughColours && (picture || photo != null))) {
@@ -1685,6 +1705,8 @@ private fun FaceView(
             drawRect(Color.Black.copy(alpha = 0.18f * (1f - tint)))
             if (ownTint > 0f) drawRect(tintColour.copy(alpha = ownTint))
         }
+    } else if (state.miniOsLook && p.dark) {
+        Modifier.background(MiniOsColors.Surface).border(1.dp, MiniOsColors.Hairline, shape)
     } else Modifier.background(p.accent)
 
     Box(Modifier.fillMaxSize().clip(shape).then(bgModifier)) {
@@ -1784,6 +1806,9 @@ private fun FaceView(
                     modifier = Modifier.align(Alignment.BottomStart).padding(start = 9.dp, end = 9.dp, bottom = 8.dp)
                 )
             }
+            is Face.MiniBattery -> MiniBatteryTile(face.battery, m.tileColor ?: p.accent, wDp, hDp)
+            is Face.MiniStorage -> MiniStorageTile(face.storage, m.tileColor ?: p.accent, wDp, hDp)
+            is Face.MiniWeather -> MiniWeatherTile(face.weather, face.fahrenheit, face.hasPlace, m.tileColor ?: p.accent, wDp, hDp)
             is Face.Widget -> WidgetFace(face.id, wDp, hDp, ink, editing = state.editingId != null) { state.editingId = m.tile.id }
             is Face.Music -> {
                 // Album art behind the song (Win Settings > music), darkened for the text and rings
@@ -1819,7 +1844,7 @@ private fun FaceView(
             }
         }
         // A music tile uses the bottom for its controls; a widget has no name line
-        if (!small && face !is Face.Music && face !is Face.Widget && face !is Face.Brand && !(face is Face.Text && face.hero)) {
+        if (!small && face !is Face.Music && face !is Face.Widget && face !is Face.Brand && !isMiniDataFace && !(face is Face.Text && face.hero)) {
             val overFaces = face is Face.People && face.people.isNotEmpty()
             if (overFaces) NameShade()
             BasicText(
@@ -2454,7 +2479,8 @@ private fun buildModel(
     stepGoal: Int,
     off: Set<InnerApp>,
     notes: List<QuickNote>,
-    dataLimitMb: Int = 0
+    dataLimitMb: Int = 0,
+    miniOs: Boolean = false
 ): TileModel? {
     if (isFolderKey(t.key)) {
         val inside = folders[t.key].orEmpty().mapNotNull { byKey[it] }
@@ -2477,9 +2503,11 @@ private fun buildModel(
         )
         BATTERY_TILE -> {
             val b = live.battery
+            val front: Face = if (miniOs) Face.MiniBattery(b)
+                else Face.Text(b?.let { "${it.level}%" } ?: "", listOf(Line(if (b?.charging == true) tr("charging") else tr("battery"))))
             return TileModel(
                 t, null, tr("Battery"),
-                front = Face.Text(b?.let { "${it.level}%" } ?: "", listOf(Line(if (b?.charging == true) tr("charging") else tr("battery")))),
+                front = front,
                 // Static: no back face, so it never flips
                 back = null,
                 glyph = if (b?.charging == true) Glyphs.bolt else Glyphs.battery
@@ -2501,8 +2529,9 @@ private fun buildModel(
                 } else emptyList()
                 Face.Text(WeatherParser.temp(w.tempC, f), today + days)
             }
+            val weatherFront: Face = if (miniOs) Face.MiniWeather(w, f, weather.hasPlace) else front
             // Static: no back face, so it never flips
-            return TileModel(t, null, tr("Weather"), front, null, weatherGlyph(w?.code))
+            return TileModel(t, null, tr("Weather"), weatherFront, null, weatherGlyph(w?.code))
         }
         STEPS_TILE -> {
             val steps = live.stepsToday
@@ -2561,8 +2590,9 @@ private fun buildModel(
         }
         STORAGE_TILE -> {
             val st = live.storage
-            val front = Face.Text(st?.let { gb(it.freeBytes) } ?: "", listOf(Line(tr("free"))))
-            val back = st?.takeIf { liveOn }?.let {
+            val front: Face = if (miniOs) Face.MiniStorage(st)
+                else Face.Text(st?.let { gb(it.freeBytes) } ?: "", listOf(Line(tr("free"))))
+            val back = if (miniOs) null else st?.takeIf { liveOn }?.let {
                 Face.Text(null, listOf(Line(tr("Storage"), true), Line(tr("{0} used", gb(it.totalBytes - it.freeBytes))), Line(tr("of {0}", gb(it.totalBytes)))))
             }
             return TileModel(t, null, tr("Storage"), front, back, Glyphs.storage)

@@ -144,6 +144,14 @@ class LauncherState(private val prefs: Prefs) {
     var lockAlarm: Boolean
         get() = _lockAlarm.value
         set(v) { _lockAlarm.value = v; prefs.lockAlarm = v }
+    private val _miniOsLook = mutableStateOf(prefs.miniOsLook)
+    var miniOsLook: Boolean
+        get() = _miniOsLook.value
+        set(v) { _miniOsLook.value = v; prefs.miniOsLook = v }
+    private val _miniOsLock = mutableStateOf(prefs.miniOsLock)
+    var miniOsLock: Boolean
+        get() = _miniOsLock.value
+        set(v) { _miniOsLock.value = v; prefs.miniOsLock = v }
     private val _lockIcons = mutableStateOf(prefs.lockIcons)
     var lockIcons: String
         get() = _lockIcons.value

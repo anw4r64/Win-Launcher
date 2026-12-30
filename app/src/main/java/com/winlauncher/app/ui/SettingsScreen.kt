@@ -435,6 +435,7 @@ private fun ThemePage(state: LauncherState, actions: LauncherActions) {
         SwatchGrid(Accents, state.accent, state.rounded) { state.accent = it }
     }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SwitchRow(tr("Mini OS look"), tr("Flat obsidian cards, Start date & RAM dot-matrix header, liquid battery, storage treemap and rain-chart weather."), state.miniOsLook, state.rounded) { state.miniOsLook = it }
         SectionTitle(tr("Background"))
         ChoiceRow(
             listOf(tr("Dark") to Background.Dark, tr("Light") to Background.Light, tr("Like phone") to Background.System, tr("Photo") to Background.Photo, tr("Wallpaper") to Background.Wallpaper),
@@ -881,6 +882,7 @@ private fun LockScreenPage(state: LauncherState, actions: LauncherActions) {
         ActionRow(tr("pick a photo"), tr("The picture behind the time on the lock screen.")) { pickLockPhoto(context, actions) }
     }
     if (state.lockPicture == "start") Hint(tr("Uses the photo of the Photo look in start+theme; without one, your accent colour."))
+    SwitchRow(tr("Battery fill clock (Mini OS)"), tr("Giant stacked clock with bottom-up accent fill showing your real battery level."), state.miniOsLock, state.rounded) { state.miniOsLock = it }
     SectionTitle(tr("Shows"))
     SwitchRow(tr("Music"), tr("While a song plays, the music buttons with the artist and song show at the top, as on Windows Phone 8.1."), state.lockMusic, state.rounded) { state.lockMusic = it }
     SwitchRow(tr("Weather"), tr("The temperature and sky, from the weather tile, in one short row with the steps."), state.lockWeather, state.rounded) { state.lockWeather = it }

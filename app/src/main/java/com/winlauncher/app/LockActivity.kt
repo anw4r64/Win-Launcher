@@ -73,6 +73,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.focus.FocusRequester
@@ -102,6 +103,8 @@ import com.winlauncher.app.data.Prefs
 import com.winlauncher.app.service.NotifItem
 import com.winlauncher.app.service.NotificationHub
 import com.winlauncher.app.ui.Glyph
+import com.winlauncher.app.ui.MiniOsColors
+import com.winlauncher.app.ui.MiniOsLockClock
 import com.winlauncher.app.ui.Glyphs
 import com.winlauncher.app.ui.textStyle
 import androidx.lifecycle.lifecycleScope
@@ -159,16 +162,17 @@ class LockActivity : ComponentActivity() {
         val look = loadLook(prefs)
         // Dark status bar icons over a light picture
         val clear = android.graphics.Color.TRANSPARENT
+        val miniLightBottom = prefs.miniOsLock && (live.battery?.level ?: 50) >= 12 && Color(prefs.accent).luminance() > 0.36f
         enableEdgeToEdge(
-            if (look.topLight) SystemBarStyle.light(clear, clear) else SystemBarStyle.dark(clear),
-            if (look.bottomLight) SystemBarStyle.light(clear, clear) else SystemBarStyle.dark(clear)
+            if (look.topLight && (!prefs.miniOsLock || look.picture != null)) SystemBarStyle.light(clear, clear) else SystemBarStyle.dark(clear),
+            if (look.bottomLight || miniLightBottom) SystemBarStyle.light(clear, clear) else SystemBarStyle.dark(clear)
         )
         setContent {
             LockContent(
                 live = live, picture = look.picture, accent = Color(prefs.accent),
                 bottomLight = look.bottomLight, topLight = look.topLight, appIcons = prefs.lockIcons == "apps",
                 showMusic = prefs.lockMusic, showEvent = prefs.lockEvent, showCounts = prefs.lockCounts,
-                weather = if (prefs.lockWeather) weather else null, showSteps = prefs.lockSteps, showCharging = prefs.lockCharging, showAlarm = prefs.lockAlarm,
+                weather = if (prefs.lockWeather) weather else null, showSteps = prefs.lockSteps, showCharging = prefs.lockCharging, showAlarm = prefs.lockAlarm, miniOsLock = prefs.miniOsLock,
                 curtain = curtain, liftSignal = liftSignal, resetSignal = resetSignal, dropSignal = dropSignal,
                 replyKey = replyKey,
                 onReplyKeyChange = { replyKey = it },
@@ -348,6 +352,7 @@ private fun LockContent(
     showSteps: Boolean,
     showCharging: Boolean,
     showAlarm: Boolean,
+    miniOsLock: Boolean,
     curtain: Animatable<Float, androidx.compose.animation.core.AnimationVector1D>,
     liftSignal: Int,
     resetSignal: Int,
@@ -463,13 +468,15 @@ private fun LockContent(
             if (picture != null) {
                 Image(picture, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             } else {
-                Box(Modifier.fillMaxSize().background(accent))
+                Box(Modifier.fillMaxSize().background(if (miniOsLock) MiniOsColors.ObsidianBg else accent))
             }
             // Darker at the bottom, where the time and date sit
             // A shade at the bottom, where the time and date sit: dark under white text, light under black text
             val shade = if (bottomLight) Color.White else Color.Black
-            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.45f to Color.Transparent, 0.8f to shade.copy(alpha = 0.35f), 1f to shade.copy(alpha = 0.5f))))
-            LockFace(live, showMusic, showEvent, showCounts, if (bottomLight) Color.Black else Color.White, topLight, bottomLight, appIcons, weather, showSteps, showCharging, accent, showAlarm, replyKey, onReplyKeyChange, onOpenNotification)
+            if (!miniOsLock) {
+                Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.45f to Color.Transparent, 0.8f to shade.copy(alpha = 0.35f), 1f to shade.copy(alpha = 0.5f))))
+            }
+            LockFace(live, showMusic, showEvent, showCounts, if (bottomLight) Color.Black else Color.White, topLight, bottomLight, appIcons, weather, showSteps, showCharging, accent, showAlarm, miniOsLock, picture != null, replyKey, onReplyKeyChange, onOpenNotification)
         }
     }
 }
@@ -478,6 +485,7 @@ private fun LockContent(
 private fun LockFace(
     live: LiveInfo, showMusic: Boolean, showEvent: Boolean, showCounts: Boolean, ink: Color, topLight: Boolean, bottomLight: Boolean, appIcons: Boolean,
     weather: com.winlauncher.app.core.WeatherRepository?, showSteps: Boolean, showCharging: Boolean, accent: Color, showAlarm: Boolean,
+    miniOsLock: Boolean, hasPicture: Boolean,
     replyKey: String?, onReplyKeyChange: (String?) -> Unit, onOpenNotification: (NotifItem) -> Unit
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -494,6 +502,22 @@ private fun LockFace(
     val day = SimpleDateFormat(DateFormat.getBestDateTimePattern(locale, "MMMMd"), locale).format(Date(now))
 
     Box(Modifier.fillMaxSize()) {
+        // Mini OS giant stacked clock with bottom-up battery fill meter
+        if (miniOsLock) {
+            val ev = live.nextEvent
+            val evText = if (showEvent && ev != null && ev.startMs - now < 24 * 3600_000L && (ev.endMs > now || ev.allDay)) {
+                "${ev.title} · ${eventWhen(context, ev.startMs, ev.endMs, ev.allDay, ev.location, now)}"
+            } else null
+            MiniOsLockClock(
+                now = now,
+                nextEventText = evText,
+                battery = live.battery,
+                showCharging = showCharging,
+                accent = accent,
+                lightBg = bottomLight && hasPicture,
+                hasPicture = hasPicture
+            )
+        }
         // The song playing slides down from the top
         val song = live.nowPlaying
         val songKey = song?.let { "${it.packageName}|${it.title}" }
@@ -569,7 +593,7 @@ private fun LockFace(
                 if (!imeOpen) Spacer(Modifier.height(14.dp))
             }
 
-            if (!imeOpen) {
+            if (!imeOpen && !miniOsLock) {
                 BasicText(time, style = lockText(92, FontWeight.ExtraLight, ink))
                 val battery = live.battery
                 if (showCharging && battery != null && battery.charging) ChargingLine(live, battery.level, battery.full, now, ink)
@@ -587,6 +611,10 @@ private fun LockFace(
                     BasicText(eventWhen(context, event.startMs, event.endMs, event.allDay, event.location, now), style = lockText(15, color = ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 if (showCounts) Counts(ink, appIcons, onToggle = { if (replyKey == null) showNotifs = !showNotifs })
+            } else if (!imeOpen && miniOsLock && showCounts) {
+                val lvl = live.battery?.level ?: 50
+                val cInk = if (lvl >= 12) MiniOsColors.inkOn(accent) else MiniOsColors.TextPrimary
+                Counts(cInk, appIcons, onToggle = { if (replyKey == null) showNotifs = !showNotifs })
             }
         }
 
@@ -870,7 +898,7 @@ private fun LockNotifCard(
             pm.getApplicationLabel(pm.getApplicationInfo(item.packageName, 0)).toString()
         }.getOrNull()
     }
-    val cardBg = if (lightBg) Color.White.copy(alpha = 0.56f) else Color.Black.copy(alpha = 0.34f)
+    val cardBg = if (lightBg) Color.White.copy(alpha = 0.72f) else Color(0xCC0D1117)
     val barColor = ink.copy(alpha = 0.9f)
     var replyText by remember(item.key) { mutableStateOf("") }
     var sendFailed by remember(item.key) { mutableStateOf(false) }

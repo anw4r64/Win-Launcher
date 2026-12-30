@@ -71,7 +71,7 @@ class Prefs(context: Context) {
         set(v) = sp.edit().putInt("columns", v).apply()
 
     var rounded: Boolean
-        get() = sp.getBoolean("rounded", false)
+        get() = sp.getBoolean("rounded", true)
         set(v) = sp.edit().putBoolean("rounded", v).apply()
 
     var liveTiles: Boolean
@@ -161,6 +161,16 @@ class Prefs(context: Context) {
     var lockIcons: String
         get() = sp.getString("lock_icons", null) ?: "white"
         set(v) = sp.edit().putString("lock_icons", v).apply()
+
+    /** Mini OS flat dark visual style on Start (header, RAM dot-matrix, liquid battery, storage treemap, rain chart). */
+    var miniOsLook: Boolean
+        get() = sp.getBoolean("mini_os_look", true)
+        set(v) = sp.edit().putBoolean("mini_os_look", v).apply()
+
+    /** Mini OS giant stacked lock screen clock with bottom-up battery fill meter. */
+    var miniOsLock: Boolean
+        get() = sp.getBoolean("mini_os_lock", true)
+        set(v) = sp.edit().putBoolean("mini_os_lock", v).apply()
 
     /** Data Sense: the monthly mobile data limit in MB, 0 for none. */
     var dataLimitMb: Int
@@ -393,7 +403,7 @@ class Prefs(context: Context) {
         set(v) = sp.edit().putBoolean("double_tap_lock", v).apply()
 
     companion object {
-        const val DEFAULT_ACCENT = 0xFF0050EF.toInt()
+        const val DEFAULT_ACCENT = 0xFF5CCCFC.toInt()
 
         fun tilesJson(tiles: List<Tile>): String {
             val arr = JSONArray()
