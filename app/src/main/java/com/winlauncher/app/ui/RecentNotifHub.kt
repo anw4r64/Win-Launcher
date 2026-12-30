@@ -1,6 +1,7 @@
 package com.winlauncher.app.ui
 
 import android.app.ActivityManager
+import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
@@ -37,6 +38,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.windowInsetsTopHeight
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -59,7 +62,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -85,11 +87,11 @@ import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import com.winlauncher.app.core.AppItem
 import com.winlauncher.app.core.AppRepository
+import com.winlauncher.app.core.AppShortcut
 import com.winlauncher.app.core.LiveInfo
 import com.winlauncher.app.core.StorageBreakdown
 import com.winlauncher.app.core.tr
 import com.winlauncher.app.data.LauncherState
-import com.winlauncher.app.service.LatestNote
 import com.winlauncher.app.service.NotifItem
 import com.winlauncher.app.service.NotificationHub
 import kotlinx.coroutines.Dispatchers
@@ -113,6 +115,8 @@ private fun hubAgo(ms: Long, now: Long): String {
     }
 }
 
+private fun fmtClock(ms: Long): String = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(ms))
+
 private fun fmtUsage(ms: Long): String {
     val totalMin = (ms / 60_000L).coerceAtLeast(0L)
     val h = totalMin / 60L
@@ -125,7 +129,15 @@ private fun fmtUsage(ms: Long): String {
     }
 }
 
-/** Pulls a rich vibrant dominant color out of an app icon bitmap (falls back to accent). */
+private val AVATAR_COLORS = listOf(
+    Color(0xFF0EA5E9), Color(0xFF10B981), Color(0xFFF59E0B),
+    Color(0xFF8B5CF6), Color(0xFFEC4899), Color(0xFF06B6D4),
+    Color(0xFFEF4444), Color(0xFF6366F1)
+)
+
+private fun avatarColorFor(name: String): Color =
+    AVATAR_COLORS[(name.hashCode() and 0x7FFFFFFF) % AVATAR_COLORS.size]
+
 private fun dominantIconColor(img: ImageBitmap, fallback: Color): Color = runCatching {
     val src = img.asAndroidBitmap()
     val small = Bitmap.createScaledBitmap(src, 16, 16, true)
@@ -139,7 +151,6 @@ private fun dominantIconColor(img: ImageBitmap, fallback: Color): Color = runCat
             val c = small.getPixel(x, y)
             if (android.graphics.Color.alpha(c) < 160) continue
             android.graphics.Color.colorToHSV(c, hsv)
-            // Favor vivid, non-white, non-black icon pixels
             val weight = hsv[1].toDouble() * hsv[1] * (1.0 - abs(hsv[2] - 0.55)).coerceAtLeast(0.15)
             if (weight < 0.04) continue
             rSum += android.graphics.Color.red(c) * weight
@@ -154,25 +165,62 @@ private fun dominantIconColor(img: ImageBitmap, fallback: Color): Color = runCat
     }
 }.getOrDefault(fallback)
 
-private data class AppUsageInfo(val todayMs: Long, val lastUsedMs: Long)
+private data class AppSession(val startMs: Long, val durationMs: Long)
+private data class AppUsageInfo(val todayMs: Long, val lastUsedMs: Long, val sessions: List<AppSession>)
 
-private fun readTodayUsage(context: Context): Map<String, AppUsageInfo> {
+/** Reads real today's total usage AND actual foreground open/close session history via UsageEvents. */
+private fun readTodayUsageAndHistory(context: Context): Map<String, AppUsageInfo> {
     if (!StorageBreakdown.hasAccess(context)) return emptyMap()
     return runCatching {
         val usm = context.getSystemService(UsageStatsManager::class.java) ?: return emptyMap()
+        val now = System.currentTimeMillis()
         val cal = Calendar.getInstance().apply {
             set(Calendar.HOUR_OF_DAY, 0)
             set(Calendar.MINUTE, 0)
             set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)
         }
-        val list = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, cal.timeInMillis, System.currentTimeMillis()) ?: return emptyMap()
+        val start = cal.timeInMillis
+        val totals = HashMap<String, Pair<Long, Long>>()
+        usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, start, now)?.forEach { u ->
+            val prev = totals[u.packageName]
+            val fg = (prev?.first ?: 0L) + u.totalTimeInForeground
+            val last = maxOf(prev?.second ?: 0L, u.lastTimeUsed)
+            if (fg > 0L || last > 0L) totals[u.packageName] = fg to last
+        }
+
+        // Parse real open/close session timestamps today
+        val activeStart = HashMap<String, Long>()
+        val sessionsByPkg = HashMap<String, MutableList<AppSession>>()
+        val ev = UsageEvents.Event()
+        val events = usm.queryEvents(start, now)
+        while (events.hasNextEvent()) {
+            events.getNextEvent(ev)
+            val pkg = ev.packageName ?: continue
+            @Suppress("DEPRECATION")
+            val isResume = ev.eventType == UsageEvents.Event.ACTIVITY_RESUMED || ev.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND
+            @Suppress("DEPRECATION")
+            val isPause = ev.eventType == UsageEvents.Event.ACTIVITY_PAUSED || ev.eventType == UsageEvents.Event.MOVE_TO_BACKGROUND
+            if (isResume) {
+                if (pkg !in activeStart) activeStart[pkg] = ev.timeStamp
+            } else if (isPause) {
+                val st = activeStart.remove(pkg)
+                if (st != null) {
+                    val dur = (ev.timeStamp - st).coerceAtLeast(1000L)
+                    sessionsByPkg.getOrPut(pkg) { mutableListOf() }.add(AppSession(st, dur))
+                }
+            }
+        }
+        activeStart.forEach { (pkg, st) ->
+            sessionsByPkg.getOrPut(pkg) { mutableListOf() }.add(AppSession(st, (now - st).coerceAtLeast(0L)))
+        }
+
+        val allPkgs = totals.keys + sessionsByPkg.keys
         val out = HashMap<String, AppUsageInfo>()
-        for (u in list) {
-            val prev = out[u.packageName]
-            val fg = (prev?.todayMs ?: 0L) + u.totalTimeInForeground
-            val last = maxOf(prev?.lastUsedMs ?: 0L, u.lastTimeUsed)
-            if (fg > 0L || last > 0L) out[u.packageName] = AppUsageInfo(fg, last)
+        allPkgs.forEach { pkg ->
+            val (fg, last) = totals[pkg] ?: (0L to 0L)
+            val ses = sessionsByPkg[pkg].orEmpty().sortedByDescending { it.startMs }.take(6)
+            out[pkg] = AppUsageInfo(fg, maxOf(last, ses.firstOrNull()?.startMs ?: 0L), ses)
         }
         out
     }.getOrDefault(emptyMap())
@@ -193,12 +241,13 @@ private fun readHubTelemetry(context: Context): HubTelemetry? = runCatching {
 }.getOrNull()
 
 /**
- * Modern Ambient Glass Activity Hub (swipe RIGHT from Start):
- * - Cross-fading ambient aura tinted with the centered app's real icon color
- * - 3D depth-scaled Recent Apps card deck with real UsageStats screen-time bars & live previews
- * - Quick-jump glowing mini-icon dock
- * - Live RAM / Battery / Storage telemetry bento strip
- * - Compact single-row swipeable "follow up" notification bar with inline reply
+ * HiOS-Inspired Recent History & Activity Hub (swipe RIGHT from Start):
+ * - Floating [Icon] App Name header above each tall card (authentic HiOS layout)
+ * - Filled with 100% REAL history per app:
+ *     1) Multi-chat notification feed (every active WhatsApp/Telegram/Shopee message, clickable/replyable!)
+ *     2) Real app shortcuts (LauncherApps.getShortcuts, clickable!)
+ *     3) Real session open/close history today (UsageEvents timeline + duration!)
+ * - Ambient icon-color aura + quick-jump mini-icon dock + compact 1-row follow-up notif bar
  */
 @Composable
 fun RecentNotifHubPage(
@@ -222,22 +271,21 @@ fun RecentNotifHubPage(
     }
     val allItems by NotificationHub.items.collectAsState()
     val counts by NotificationHub.counts.collectAsState()
-    val latest by NotificationHub.latest.collectAsState()
     val notifs = remember(allItems, context.packageName) {
-        allItems.filter { it.packageName != context.packageName && !it.media }.take(40)
+        allItems.filter { it.packageName != context.packageName && !it.media }.take(80)
     }
-    val hasAccess = remember(active, state.resumeSignal) { NotificationHub.isGranted(context) }
+    val hasNotifAccess = remember(active, state.resumeSignal) { NotificationHub.isGranted(context) }
+    val hasUsageAccess = remember(active, state.resumeSignal) { StorageBreakdown.hasAccess(context) }
     var replyKey by remember { mutableStateOf<String?>(null) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
-    // Cache dominant icon colors per app key for buttery 60fps ambient transitions
     val colorCache = remember { mutableStateMapOf<String, Color>() }
     var usageMap by remember { mutableStateOf<Map<String, AppUsageInfo>>(emptyMap()) }
     var telemetry by remember { mutableStateOf(readHubTelemetry(context)) }
 
     LaunchedEffect(active, state.resumeSignal) {
         if (!active) return@LaunchedEffect
-        usageMap = withContext(Dispatchers.IO) { readTodayUsage(context) }
+        usageMap = withContext(Dispatchers.IO) { readTodayUsageAndHistory(context) }
         while (true) {
             now = System.currentTimeMillis()
             telemetry = withContext(Dispatchers.IO) { readHubTelemetry(context) }
@@ -253,14 +301,10 @@ fun RecentNotifHubPage(
     val rawAura = focusedApp?.let { colorCache[it.key] } ?: p.accent
     val auraColor by animateColorAsState(rawAura, animationSpec = tween(420), label = "hubAura")
 
-    val panelBg = if (p.dark) Color(0xCC141922) else Color(0xE8F3F5F8)
-    val borderColor = if (p.dark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.07f)
-    val maxUsageMs = remember(usageMap, recentApps) {
-        recentApps.maxOfOrNull { usageMap[it.packageName]?.todayMs ?: 0L }?.coerceAtLeast(60_000L) ?: 60_000L
-    }
+    val panelBg = if (p.dark) Color(0xDD141922) else Color(0xF0F3F5F8)
+    val borderColor = if (p.dark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.08f)
 
     Box(Modifier.fillMaxSize().background(p.bg)) {
-        // Dynamic ambient radial aura glow following the centered card's icon color!
         if (p.dark) {
             Box(
                 Modifier
@@ -268,8 +312,8 @@ fun RecentNotifHubPage(
                     .background(
                         Brush.verticalGradient(
                             0.0f to auraColor.copy(alpha = 0.28f),
-                            0.38f to auraColor.copy(alpha = 0.10f),
-                            0.72f to Color.Transparent
+                            0.45f to auraColor.copy(alpha = 0.09f),
+                            0.85f to Color.Transparent
                         )
                     )
             )
@@ -278,22 +322,18 @@ fun RecentNotifHubPage(
         Column(Modifier.fillMaxSize().imePadding()) {
             Spacer(Modifier.windowInsetsTopHeight(WindowInsets.topBar))
 
-            // Header
+            // Top bar
             Row(
-                Modifier.fillMaxWidth().padding(start = 18.dp, end = 12.dp, top = (state.topSpace / 2).dp + 4.dp, bottom = 6.dp),
+                Modifier.fillMaxWidth().padding(start = 18.dp, end = 12.dp, top = (state.topSpace / 2).dp + 2.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column {
-                    BasicText(tr("Activity"), style = textStyle(26, FontWeight.Light, p.fg))
-                    if (focusedApp != null) {
-                        BasicText(
-                            "${recentsPager.currentPage + 1}/${recentApps.size} · ${state.customs[focusedApp.key]?.label ?: focusedApp.label}",
-                            style = textStyle(11, FontWeight.Normal, p.muted),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    BasicText(tr("Activity"), style = textStyle(22, FontWeight.Light, p.fg))
+                    Spacer(Modifier.width(8.dp))
+                    val ramTxt = telemetry?.ramFreeText ?: "--"
+                    val batTxt = live.battery?.let { "${it.level}%" } ?: "--"
+                    BasicText("$batTxt · RAM $ramTxt", style = textStyle(11, FontWeight.Normal, p.muted))
                 }
                 Row(
                     Modifier
@@ -301,49 +341,54 @@ fun RecentNotifHubPage(
                         .background(if (p.dark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.06f))
                         .border(1.dp, borderColor, RoundedCornerShape(50))
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onBackToStart)
-                        .padding(horizontal = 13.dp, vertical = 7.dp),
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     BasicText(tr("Start"), style = textStyle(12, FontWeight.SemiBold, p.fg))
                     Spacer(Modifier.width(4.dp))
-                    Glyph(Glyphs.right, auraColor, 14.dp)
+                    Glyph(Glyphs.right, auraColor, 13.dp)
                 }
             }
 
             if (!imeOpen && replyKey == null) {
-                // === HERO: Modern 3D Ambient Glass Recent Apps Deck ===
                 if (recentApps.isEmpty()) {
                     Box(
                         Modifier
+                            .weight(1f)
                             .fillMaxWidth()
-                            .height(240.dp)
-                            .padding(horizontal = 20.dp, vertical = 14.dp)
-                            .clip(RoundedCornerShape(24.dp))
+                            .padding(horizontal = 24.dp, vertical = 20.dp)
+                            .clip(RoundedCornerShape(22.dp))
                             .background(panelBg)
-                            .border(1.dp, borderColor, RoundedCornerShape(24.dp)),
+                            .border(1.dp, borderColor, RoundedCornerShape(22.dp)),
                         contentAlignment = Alignment.Center
                     ) {
                         BasicText(tr("Nothing here yet."), style = textStyle(15, color = p.muted))
                     }
                 } else {
+                    // === HiOS-Style Recents Deck: Floating [Icon] Title ABOVE each rich history card ===
                     HorizontalPager(
                         state = recentsPager,
-                        contentPadding = PaddingValues(horizontal = 30.dp),
-                        pageSpacing = 10.dp,
+                        contentPadding = PaddingValues(horizontal = 34.dp),
+                        pageSpacing = 12.dp,
                         modifier = Modifier.weight(1f).fillMaxWidth()
                     ) { page ->
                         val app = recentApps[page]
                         val signedOffset = (recentsPager.currentPage - page) + recentsPager.currentPageOffsetFraction
                         val dist = abs(signedOffset).coerceIn(0f, 1f)
-                        val scale = 1f - 0.10f * dist
-                        val alpha = 1f - 0.32f * dist
-                        val rotY = (signedOffset * -10f).coerceIn(-12f, 12f)
+                        val scale = 1f - 0.08f * dist
+                        val alpha = 1f - 0.25f * dist
+                        val rotY = (signedOffset * -6f).coerceIn(-8f, 8f)
                         val unread = counts[app.packageName] ?: 0
-                        val appNote = latest[app.packageName]
+                        val appNotifs = remember(notifs, app.packageName) {
+                            notifs.filter { it.packageName == app.packageName }.take(8)
+                        }
                         val usage = usageMap[app.packageName]
 
                         val icon by produceState<ImageBitmap?>(null, app.key, state.iconPack, state.customs[app.key]?.icon) {
-                            value = repo.icon(app, false, 240, state.iconPack, state.customs[app.key]?.icon)
+                            value = repo.icon(app, false, 180, state.iconPack, state.customs[app.key]?.icon)
+                        }
+                        val shortcuts by produceState<List<AppShortcut>>(emptyList(), app.key) {
+                            value = repo.shortcuts(app).take(5)
                         }
                         LaunchedEffect(icon) {
                             if (icon != null && app.key !in colorCache) {
@@ -353,32 +398,42 @@ fun RecentNotifHubPage(
                         }
                         val cardAccent = colorCache[app.key] ?: p.accent
 
-                        ModernAppDeckCard(
+                        HiOsHistoryCard(
+                            app = app,
                             label = state.customs[app.key]?.label ?: app.label,
                             icon = icon,
                             fillsTile = state.customs[app.key]?.fillsTile == true,
                             cardAccent = cardAccent,
                             unread = unread,
-                            note = appNote,
+                            appNotifs = appNotifs,
+                            shortcuts = shortcuts,
                             usage = usage,
-                            maxUsageMs = maxUsageMs,
+                            hasNotifAccess = hasNotifAccess,
+                            hasUsageAccess = hasUsageAccess,
                             now = now,
+                            repo = repo,
                             dark = p.dark,
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(vertical = 10.dp)
+                                .padding(vertical = 6.dp)
                                 .graphicsLayer {
                                     scaleX = scale
                                     scaleY = scale
                                     this.alpha = alpha
                                     rotationY = rotY
-                                    cameraDistance = 12f * density.density
+                                    cameraDistance = 14f * density.density
                                     transformOrigin = TransformOrigin(0.5f, 0.5f)
                                 },
-                            onOpen = { actions.openApp(app) },
-                            onReply = if (appNote?.canReply == true && appNote.key.isNotEmpty()) {
-                                { replyKey = appNote.key }
-                            } else null,
+                            onOpenApp = { actions.openApp(app) },
+                            onOpenNotif = { actions.openNotification(it) },
+                            onReplyNotif = { replyKey = it.key },
+                            onOpenShortcut = { sc -> repo.startShortcut(app, sc.id) },
+                            onGrantNotif = { actions.openNotificationAccess() },
+                            onGrantUsage = {
+                                StorageBreakdown.accessIntents(context).firstOrNull {
+                                    runCatching { context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true }.getOrDefault(false)
+                                }
+                            },
                             onInfo = {
                                 runCatching {
                                     context.startActivity(
@@ -390,109 +445,49 @@ fun RecentNotifHubPage(
                         )
                     }
 
-                    // === Quick-Jump Glowing Mini-Icon Dock ===
+                    // Quick-jump dock
                     Row(
                         Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState())
                             .padding(horizontal = 20.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                        horizontalArrangement = Arrangement.spacedBy(9.dp, Alignment.CenterHorizontally),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         recentApps.forEachIndexed { idx, app ->
                             val selected = idx == recentsPager.currentPage
                             val icon by produceState<ImageBitmap?>(null, app.key, state.iconPack, state.customs[app.key]?.icon) {
-                                value = repo.icon(app, false, 128, state.iconPack, state.customs[app.key]?.icon)
+                                value = repo.icon(app, false, 120, state.iconPack, state.customs[app.key]?.icon)
                             }
                             val cAccent = colorCache[app.key] ?: p.accent
-                            val boxSize by animateDpAsState(if (selected) 46.dp else 38.dp, spring(stiffness = 480f), label = "dockSz")
+                            val sz by animateDpAsState(if (selected) 44.dp else 36.dp, spring(stiffness = 480f), label = "dockSz")
                             Box(
                                 Modifier
-                                    .size(boxSize)
-                                    .clip(RoundedCornerShape(if (selected) 14.dp else 11.dp))
-                                    .background(if (selected) cAccent.copy(alpha = 0.25f) else (if (p.dark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.05f)))
+                                    .size(sz)
+                                    .clip(RoundedCornerShape(if (selected) 13.dp else 10.dp))
+                                    .background(if (selected) cAccent.copy(alpha = 0.28f) else (if (p.dark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.05f)))
                                     .border(
                                         width = if (selected) 2.dp else 1.dp,
                                         color = if (selected) cAccent else borderColor,
-                                        shape = RoundedCornerShape(if (selected) 14.dp else 11.dp)
+                                        shape = RoundedCornerShape(if (selected) 13.dp else 10.dp)
                                     )
                                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                                         scope.launch { recentsPager.animateScrollToPage(idx) }
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
-                                icon?.let { SquareIcon(it, state.customs[app.key]?.fillsTile == true, if (selected) 30.dp else 24.dp, true) }
+                                icon?.let { SquareIcon(it, state.customs[app.key]?.fillsTile == true, if (selected) 28.dp else 22.dp, true) }
                             }
                         }
-                    }
-                }
-
-                // === Live System Telemetry Bento Strip (RAM / Battery / Storage) ===
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    val ramTxt = telemetry?.ramFreeText ?: "--"
-                    val ramPct = telemetry?.ramUsedPct ?: 0
-                    val bat = live.battery
-                    val batTxt = bat?.let { "${it.level}%" } ?: "--"
-                    val batSub = if (bat != null) {
-                        val chg = if (bat.charging) "⚡ " else ""
-                        "$chg${String.format(Locale.getDefault(), "%.0f°C", bat.tempC)}"
-                    } else tr("battery")
-                    val st = live.storage
-                    val freeGbTxt = st?.let { String.format(Locale.getDefault(), "%.1f GB", it.freeBytes / 1_000_000_000.0) } ?: "--"
-
-                    TelemetryPill("RAM", ramTxt, "$ramPct% ${tr("In use").lowercase()}", auraColor, panelBg, borderColor, Modifier.weight(1f)) {
-                        state.innerApp = com.winlauncher.app.data.InnerApp.Storage
-                    }
-                    TelemetryPill(tr("Battery"), batTxt, batSub, if (bat?.charging == true) Color(0xFF4ADE80) else auraColor, panelBg, borderColor, Modifier.weight(1f)) {
-                        state.innerApp = com.winlauncher.app.data.InnerApp.Battery
-                    }
-                    TelemetryPill(tr("Storage"), freeGbTxt, tr("free"), auraColor, panelBg, borderColor, Modifier.weight(1f)) {
-                        state.innerApp = com.winlauncher.app.data.InnerApp.Storage
                     }
                 }
             } else {
                 Spacer(Modifier.weight(1f))
             }
 
-            // === BOTTOM: Compact Single-Row Follow-Up Notification Bar ===
-            Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 10.dp)) {
-                Row(
-                    Modifier.fillMaxWidth().padding(bottom = 5.dp, start = 2.dp, end = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        BasicText(tr("Notifications"), style = textStyle(12, FontWeight.SemiBold, p.muted))
-                        if (notifs.isNotEmpty()) {
-                            Spacer(Modifier.width(6.dp))
-                            Box(
-                                Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(auraColor.copy(alpha = 0.22f))
-                                    .padding(horizontal = 7.dp, vertical = 1.dp)
-                            ) {
-                                BasicText("${notifs.size}", style = textStyle(10, FontWeight.SemiBold, p.fg))
-                            }
-                        }
-                    }
-                    if (notifs.any { it.clearable } && replyKey == null) {
-                        BasicText(
-                            tr("Clear all"),
-                            style = textStyle(11, FontWeight.SemiBold, p.accentText),
-                            modifier = Modifier
-                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                                    replyKey = null
-                                    NotificationHub.dismissAll()
-                                }
-                                .padding(horizontal = 4.dp, vertical = 2.dp)
-                        )
-                    }
-                }
-
-                if (!hasAccess) {
+            // === Bottom compact single-row Follow-Up Notification Bar ===
+            Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 10.dp)) {
+                if (!hasNotifAccess) {
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -523,7 +518,7 @@ fun RecentNotifHubPage(
                             .clip(RoundedCornerShape(12.dp))
                             .background(panelBg)
                             .border(1.dp, borderColor, RoundedCornerShape(12.dp))
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .padding(horizontal = 12.dp, vertical = 9.dp)
                     ) {
                         BasicText(tr("No new notifications"), style = textStyle(12, color = p.muted))
                     }
@@ -549,11 +544,7 @@ fun RecentNotifHubPage(
                     }
                 } else {
                     val notifPager = rememberPagerState(pageCount = { notifs.size })
-                    HorizontalPager(
-                        state = notifPager,
-                        pageSpacing = 8.dp,
-                        modifier = Modifier.fillMaxWidth()
-                    ) { page ->
+                    HorizontalPager(state = notifPager, pageSpacing = 8.dp, modifier = Modifier.fillMaxWidth()) { page ->
                         val item = notifs[page]
                         CompactFollowUpBar(
                             item = item,
@@ -562,7 +553,7 @@ fun RecentNotifHubPage(
                             panelBg = panelBg,
                             borderColor = borderColor,
                             replying = false,
-                            indexLabel = if (notifs.size > 1) "${page + 1}/${notifs.size}" else null,
+                            indexLabel = "${page + 1}/${notifs.size}",
                             onStartReply = { replyKey = item.key },
                             onCloseReply = { replyKey = null },
                             onOpen = { actions.openNotification(item) },
@@ -577,196 +568,279 @@ fun RecentNotifHubPage(
     }
 }
 
+/**
+ * HiOS-style Recents card:
+ * Floating [Icon] App Name header OUTSIDE top of card, and a crisp full inner app-history window
+ * populated with REAL chat/notification rows, real app shortcuts, and real UsageEvents session history!
+ */
 @Composable
-private fun TelemetryPill(
-    label: String,
-    value: String,
-    sub: String,
-    accent: Color,
-    bg: Color,
-    border: Color,
-    modifier: Modifier,
-    onClick: () -> Unit
-) {
-    val p = LocalPalette.current
-    Column(
-        modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(bg)
-            .border(1.dp, border, RoundedCornerShape(14.dp))
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 9.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(6.dp).clip(CircleShape).background(accent))
-            Spacer(Modifier.width(5.dp))
-            BasicText(label, style = textStyle(10, FontWeight.SemiBold, p.muted), maxLines = 1)
-        }
-        Spacer(Modifier.height(3.dp))
-        BasicText(value, style = textStyle(15, FontWeight.SemiBold, p.fg), maxLines = 1)
-        BasicText(sub, style = textStyle(10, color = p.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-}
-
-/** Modern vibrant glass card derived from the app's real icon color + live screen time & notifications. */
-@Composable
-private fun ModernAppDeckCard(
+private fun HiOsHistoryCard(
+    app: AppItem,
     label: String,
     icon: ImageBitmap?,
     fillsTile: Boolean,
     cardAccent: Color,
     unread: Int,
-    note: LatestNote?,
+    appNotifs: List<NotifItem>,
+    shortcuts: List<AppShortcut>,
     usage: AppUsageInfo?,
-    maxUsageMs: Long,
+    hasNotifAccess: Boolean,
+    hasUsageAccess: Boolean,
     now: Long,
+    repo: AppRepository,
     dark: Boolean,
     modifier: Modifier,
-    onOpen: () -> Unit,
-    onReply: (() -> Unit)?,
+    onOpenApp: () -> Unit,
+    onOpenNotif: (NotifItem) -> Unit,
+    onReplyNotif: (NotifItem) -> Unit,
+    onOpenShortcut: (AppShortcut) -> Unit,
+    onGrantNotif: () -> Unit,
+    onGrantUsage: () -> Unit,
     onInfo: () -> Unit
 ) {
-    val shape = RoundedCornerShape(26.dp)
-    val ink = if (dark) Color(0xFFF5F7FB) else Color(0xFF11151C)
-    val muted = if (dark) Color(0xFFC0CAD8).copy(alpha = 0.78f) else Color(0xFF4B5563)
+    val windowShape = RoundedCornerShape(22.dp)
+    val winBg = if (dark) Color(0xFF161B24) else Color.White
+    val rowBg = if (dark) Color(0xFF1E2532) else Color(0xFFF3F5F8)
+    val ink = if (dark) Color(0xFFF3F6FA) else Color(0xFF11151C)
+    val muted = if (dark) Color(0xFF94A0B2) else Color(0xFF5A6577)
+    val hairline = if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.07f)
     val onAccent = MiniOsColors.inkOn(cardAccent)
 
-    Box(
-        modifier
-            .clip(shape)
-            .background(
-                Brush.linearGradient(
-                    if (dark) listOf(cardAccent.copy(alpha = 0.42f), Color(0xFF151A24), Color(0xFF0E1219))
-                    else listOf(cardAccent.copy(alpha = 0.25f), Color.White, Color(0xFFF1F5F9))
-                )
-            )
-            .border(1.2.dp, cardAccent.copy(alpha = if (dark) 0.48f else 0.35f), shape)
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onOpen)
-    ) {
-        // Oversized subtle watermark icon for rich visual depth (zero empty slab look!)
-        icon?.let {
+    Column(modifier) {
+        // === Floating HiOS Header Row RIGHT ABOVE the card ===
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp, vertical = 7.dp)
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onOpenApp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Box(
                 Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 12.dp, end = 6.dp)
-                    .alpha(if (dark) 0.14f else 0.10f)
-                    .graphicsLayer { rotationZ = -10f }
+                    .size(26.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f)),
+                contentAlignment = Alignment.Center
             ) {
-                SquareIcon(it, fillsTile, 168.dp, true, radius = 38)
+                icon?.let { SquareIcon(it, fillsTile, 22.dp, true, radius = 6) }
+            }
+            Spacer(Modifier.width(8.dp))
+            BasicText(
+                label,
+                style = textStyle(14, FontWeight.SemiBold, if (dark) Color.White else Color(0xFF11151C)),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (unread > 0) {
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(cardAccent)
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                ) {
+                    BasicText(if (unread > 99) "99+" else "$unread", style = textStyle(10, FontWeight.SemiBold, onAccent))
+                }
+                Spacer(Modifier.width(6.dp))
+            }
+            Box(
+                Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(if (dark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.06f))
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onInfo),
+                contentAlignment = Alignment.Center
+            ) {
+                Glyph(Glyphs.gear, (if (dark) Color.White else Color(0xFF11151C)).copy(alpha = 0.8f), 13.dp)
             }
         }
 
-        Column(Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.SpaceBetween) {
-            // Top bar: glossy icon orb + unread pill + app info button
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier
-                        .size(56.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(if (dark) Color.Black.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.8f))
-                        .border(1.dp, cardAccent.copy(alpha = 0.5f), RoundedCornerShape(16.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    icon?.let { SquareIcon(it, fillsTile, 44.dp, true, radius = 12) }
-                }
-                Spacer(Modifier.weight(1f))
-                if (unread > 0) {
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(cardAccent)
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        BasicText(if (unread > 99) "99+" else "$unread baru", style = textStyle(11, FontWeight.SemiBold, onAccent))
-                    }
-                    Spacer(Modifier.width(6.dp))
-                }
-                Box(
-                    Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(if (dark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.06f))
-                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onInfo),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Glyph(Glyphs.gear, ink.copy(alpha = 0.85f), 16.dp)
-                }
-            }
-
-            // Middle: bold title + live usage stats OR live notification bubble!
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Column {
-                    BasicText(label, style = textStyle(26, FontWeight.SemiBold, ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    val meta = buildList {
-                        if (usage != null && usage.lastUsedMs > 0L) add(hubAgo(usage.lastUsedMs, now))
+        // === HiOS Inner Window Card filled with real history! ===
+        Column(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .clip(windowShape)
+                .background(winBg)
+                .border(1.dp, cardAccent.copy(alpha = 0.35f), windowShape)
+        ) {
+            // App mini-header inside window (resembles real app top bar like WhatsApp)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(cardAccent.copy(alpha = if (dark) 0.16f else 0.12f))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(Modifier.weight(1f)) {
+                    BasicText(label, style = textStyle(16, FontWeight.SemiBold, ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val sub = buildList {
                         if (usage != null && usage.todayMs > 0L) add("${fmtUsage(usage.todayMs)} hari ini")
+                        if (usage != null && usage.lastUsedMs > 0L) add(hubAgo(usage.lastUsedMs, now))
                         if (isEmpty()) add(tr("recent"))
                     }.joinToString(" · ")
-                    BasicText(meta, style = textStyle(12, FontWeight.Normal, muted), maxLines = 1)
+                    BasicText(sub, style = textStyle(11, color = muted), maxLines = 1)
                 }
-
-                // Real screen-time bar (when Usage Access is granted)
-                if (usage != null && usage.todayMs > 0L) {
-                    val frac = (usage.todayMs.toFloat() / maxUsageMs).coerceIn(0.06f, 1f)
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(CircleShape)
-                            .background(if (dark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f))
-                    ) {
-                        Box(Modifier.fillMaxWidth(frac).fillMaxHeight().clip(CircleShape).background(cardAccent))
-                    }
-                }
-
-                // Live notification bubble when present
-                if (note != null && (note.title.isNotBlank() || note.text.isNotBlank())) {
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(if (dark) Color.Black.copy(alpha = 0.34f) else Color.White.copy(alpha = 0.72f))
-                            .border(1.dp, cardAccent.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        if (note.title.isNotBlank()) {
-                            BasicText(note.title, style = textStyle(13, FontWeight.SemiBold, ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        if (note.text.isNotBlank()) {
-                            BasicText(note.text, style = textStyle(12, color = muted), maxLines = 3, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(cardAccent)
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onOpenApp)
+                        .padding(horizontal = 11.dp, vertical = 5.dp)
+                ) {
+                    BasicText(tr("Open"), style = textStyle(11, FontWeight.SemiBold, onAccent))
                 }
             }
 
-            // Bottom action buttons
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(if (onReply == null) cardAccent else (if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)))
-                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onOpen)
-                        .padding(vertical = 12.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    BasicText(
-                        tr("Open"),
-                        style = textStyle(14, FontWeight.SemiBold, if (onReply == null) onAccent else ink)
-                    )
+            // Scrollable REAL history feed inside the card!
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // 1) Multi-chat / notification history list (looks like WhatsApp chat list inside HiOS!)
+                if (appNotifs.isNotEmpty()) {
+                    item(key = "sec-notif") {
+                        BasicText("Pesan & Notifikasi (${appNotifs.size})", style = textStyle(10, FontWeight.SemiBold, muted))
+                    }
+                    items(appNotifs, key = { "n:${it.key}" }) { n ->
+                        val sender = n.title.ifBlank { label }
+                        val initial = sender.trim().firstOrNull()?.uppercase() ?: "•"
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(rowBg)
+                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                    onOpenNotif(n)
+                                }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                Modifier.size(34.dp).clip(CircleShape).background(avatarColorFor(sender)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                BasicText(initial, style = textStyle(14, FontWeight.SemiBold, Color.White))
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    BasicText(sender, style = textStyle(13, FontWeight.SemiBold, ink), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                    Spacer(Modifier.width(6.dp))
+                                    BasicText(hubAgo(n.postedAt, now), style = textStyle(10, color = muted), maxLines = 1)
+                                }
+                                if (n.text.isNotBlank()) {
+                                    BasicText(n.text, style = textStyle(11, color = muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            if (n.canReply) {
+                                Spacer(Modifier.width(6.dp))
+                                Box(
+                                    Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(cardAccent.copy(alpha = 0.2f))
+                                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onReplyNotif(n) }
+                                        .padding(horizontal = 7.dp, vertical = 4.dp)
+                                ) {
+                                    BasicText(tr("reply"), style = textStyle(10, FontWeight.SemiBold, ink))
+                                }
+                            }
+                        }
+                    }
                 }
-                if (onReply != null) {
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(cardAccent)
-                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onReply)
-                            .padding(vertical = 12.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        BasicText(tr("reply").replaceFirstChar { it.uppercase() }, style = textStyle(14, FontWeight.SemiBold, onAccent))
+
+                // 2) Real App Shortcuts (dynamic/manifest quick actions like WhatsApp chats / Chrome New Tab)
+                if (shortcuts.isNotEmpty()) {
+                    item(key = "sec-sc") {
+                        BasicText(tr("shortcuts").replaceFirstChar { it.uppercase() }, style = textStyle(10, FontWeight.SemiBold, muted), modifier = Modifier.padding(top = 2.dp))
+                    }
+                    items(shortcuts, key = { "sc:${it.id}" }) { sc ->
+                        val scIcon by produceState<ImageBitmap?>(null, app.key, sc.id) {
+                            value = repo.shortcutIcon(app, sc.id, 96)
+                        }
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(rowBg)
+                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onOpenShortcut(sc) }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).background(cardAccent.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (scIcon != null) Image(scIcon!!, null, Modifier.size(20.dp))
+                                else Glyph(Glyphs.open, cardAccent, 14.dp)
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            BasicText(sc.label, style = textStyle(13, FontWeight.Normal, ink), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            Glyph(Glyphs.right, muted, 13.dp)
+                        }
+                    }
+                }
+
+                // 3) Real UsageEvents Open History Timeline Today!
+                val sessions = usage?.sessions.orEmpty()
+                if (sessions.isNotEmpty()) {
+                    item(key = "sec-ses") {
+                        BasicText("Riwayat hari ini", style = textStyle(10, FontWeight.SemiBold, muted), modifier = Modifier.padding(top = 2.dp))
+                    }
+                    items(sessions, key = { "ses:${it.startMs}" }) { ses ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(rowBg.copy(alpha = 0.7f))
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.size(7.dp).clip(CircleShape).background(cardAccent))
+                                Spacer(Modifier.width(8.dp))
+                                BasicText("Dibuka ${fmtClock(ses.startMs)}", style = textStyle(12, color = ink))
+                            }
+                            BasicText(fmtUsage(ses.durationMs), style = textStyle(11, FontWeight.SemiBold, muted))
+                        }
+                    }
+                }
+
+                // Helpful real-permission prompts ONLY if both lists are empty
+                if (appNotifs.isEmpty() && shortcuts.isEmpty() && sessions.isEmpty()) {
+                    item(key = "empty-hist") {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(rowBg)
+                                .border(1.dp, hairline, RoundedCornerShape(12.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            BasicText("Aktifkan izin agar isi riwayat & chat asli aplikasi ini muncul di dalam kartu:", style = textStyle(12, color = muted))
+                            if (!hasNotifAccess) {
+                                Box(
+                                    Modifier.clip(RoundedCornerShape(8.dp)).background(cardAccent)
+                                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onGrantNotif)
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    BasicText("Izinkan akses notifikasi", style = textStyle(11, FontWeight.SemiBold, onAccent))
+                                }
+                            }
+                            if (!hasUsageAccess) {
+                                Box(
+                                    Modifier.clip(RoundedCornerShape(8.dp)).background(cardAccent.copy(alpha = 0.22f))
+                                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onGrantUsage)
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    BasicText("Izinkan akses penggunaan (riwayat buka)", style = textStyle(11, FontWeight.SemiBold, ink))
+                                }
+                            }
+                        }
                     }
                 }
             }
