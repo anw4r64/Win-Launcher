@@ -201,6 +201,7 @@ class LockActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        com.winlauncher.app.core.GlobalStatusBar.setLockVisible(true)
         live.start()
         // The weather tile's forecast, fetched again only if it is old (as the tile does)
         if (Prefs(this).lockWeather && weather.hasPlace) lifecycleScope.launch { runCatching { weather.refresh() } }
@@ -213,6 +214,7 @@ class LockActivity : ComponentActivity() {
 
     override fun onStop() {
         live.stop()
+        com.winlauncher.app.core.GlobalStatusBar.setLockVisible(false)
         super.onStop()
     }
 

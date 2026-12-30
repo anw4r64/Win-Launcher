@@ -12,6 +12,7 @@ class WinApp : Application() {
         CrashLog.install(this, BuildConfig.VERSION_NAME)
         Lang.apply(this)
         com.winlauncher.app.core.LockScreen.install(this)
+        com.winlauncher.app.core.GlobalStatusBar.install(this)
     }
 
     /** The phone's language may have changed: the launcher follows it. */

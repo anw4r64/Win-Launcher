@@ -126,6 +126,17 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density"
             tools:targetApi="27" />
 
+        <!-- Optional: Win Launcher's Action Center shade launched over other apps from the global status bar strip -->
+        <activity
+            android:name=".GlobalShadeActivity"
+            android:exported="false"
+            android:launchMode="singleInstance"
+            android:taskAffinity="com.winlauncher.app.shade"
+            android:excludeFromRecents="true"
+            android:theme="@style/Theme.WinLauncher.Shade"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density" />
+
         <!-- Optional: lets tiles show unread counts, the latest message and the song playing -->
         <service
             android:name=".service.WinNotificationListener"

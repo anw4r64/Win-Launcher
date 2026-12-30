@@ -252,6 +252,8 @@ internal val SETTINGS_INDEX: List<Triple<String, String, String>> = listOf(
     Triple("Calendar tile and agenda", "calendar", "events agenda calendar"),
     Triple("Action center, quick actions, brightness", "action center", "quick settings toggles brightness notifications pull down"),
     Triple("Windows Phone status bar", "action center", "status bar bilah status signal wifi battery"),
+    Triple("Global status bar over other apps", "action center", "status bar bilah status overlay global other apps aplikasi lain double"),
+    Triple("Pull down for Win Action Center", "action center", "shade pull down swipe geser turun notif sistem dnd popup"),
     Triple("Calculator", "calculator", "calc converter scientific"),
     Triple("Notes", "notes", "note memo"),
     Triple("Storage and memory", "storage", "space clean memory ram"),
@@ -657,9 +659,42 @@ private fun ActionCenterPage(state: LauncherState, actions: LauncherActions) {
     ) { state.mediaControls = it }
     SwitchRow(
         tr("Windows Phone status bar"),
-        tr("Win Launcher draws its own status bar on Start and its own pages: signal, wi-fi, battery and the time. Other apps keep Android's. Swipe down from the top edge to see Android's for a moment. Also a quick tile."),
+        tr("Win Launcher draws its own status bar on Start and its own pages: signal, wi-fi, battery and the time. Also a quick tile."),
         state.winStatusBar, state.rounded
     ) { state.winStatusBar = it }
+    val overlayContext = androidx.compose.ui.platform.LocalContext.current
+    val overlayAllowed = remember(state.resumeSignal) { com.winlauncher.app.core.GlobalStatusBar.allowed(overlayContext) }
+    SwitchRow(
+        tr("Global status bar over other apps"),
+        tr("Covers Android's status bar visually with Win Launcher's bar while using other apps (non-root overlay). Hidden in landscape, lock screen, and protected system screens."),
+        state.globalStatusBar, state.rounded
+    ) {
+        state.globalStatusBar = it
+        com.winlauncher.app.core.GlobalStatusBar.sync(overlayContext)
+    }
+    SwitchRow(
+        tr("Pull down for Win Action Center"),
+        tr("Pull down from the top bar strip in any app to open Win Launcher's Action Center, quick toggles, notifications, and inline reply."),
+        state.globalShadePull, state.rounded
+    ) {
+        state.globalShadePull = it
+        com.winlauncher.app.core.GlobalStatusBar.sync(overlayContext)
+    }
+    if ((state.globalStatusBar || state.globalShadePull) && !overlayAllowed) {
+        ActionRow(
+            tr("Allow display over other apps"),
+            tr("Required so the Win Launcher status bar and pull-down shade can appear over other apps.")
+        ) { actions.startIntent(com.winlauncher.app.core.LockScreen.permissionIntent(overlayContext)) }
+    }
+    ActionRow(
+        tr("Quiet system notification pop-ups (DND)"),
+        tr("Opens Android's Do Not Disturb settings so you can silence system pop-up banners while Win Launcher keeps reading your notifications.")
+    ) {
+        if (!actions.startIntent(android.content.Intent("android.settings.ZEN_MODE_SETTINGS"))) {
+            actions.startIntent(android.content.Intent(android.provider.Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+        }
+    }
+    Hint(tr("Android 13 non-root limit: Settings, permission dialogs, and some banking apps still hide overlays, and system status bar icons cannot be removed without root."))
     SwitchRow(
         tr("Brightness bar"),
         tr("A brightness slider under the quick tiles, with auto at its end, as on Windows 10 Mobile."),

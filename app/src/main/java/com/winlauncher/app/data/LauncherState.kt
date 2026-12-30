@@ -225,6 +225,16 @@ class LauncherState(private val prefs: Prefs) {
     var winStatusBar: Boolean
         get() = _winStatusBar.value
         set(v) { _winStatusBar.value = v; prefs.winStatusBar = v }
+    private val _globalStatusBar = mutableStateOf(prefs.globalStatusBar)
+    /** Non-root overlay status bar shown over other apps (replaces system status bar visually). */
+    var globalStatusBar: Boolean
+        get() = _globalStatusBar.value
+        set(v) { _globalStatusBar.value = v; prefs.globalStatusBar = v }
+    private val _globalShadePull = mutableStateOf(prefs.globalShadePull)
+    /** Pull down from the top bar strip in other apps to open Win Launcher's Action Center. */
+    var globalShadePull: Boolean
+        get() = _globalShadePull.value
+        set(v) { _globalShadePull.value = v; prefs.globalShadePull = v }
     private val _brightnessSlider = mutableStateOf(prefs.brightnessSlider)
     var brightnessSlider: Boolean
         get() = _brightnessSlider.value

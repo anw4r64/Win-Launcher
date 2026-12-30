@@ -375,6 +375,7 @@ class MainActivity : ComponentActivity(), LauncherActions {
 
     override fun onStart() {
         super.onStart()
+        com.winlauncher.app.core.GlobalStatusBar.setHomeVisible(true)
         runCatching { widgetHost.startListening() }
         state.visible = true
         repo.setOnScreen(true)
@@ -404,6 +405,7 @@ class MainActivity : ComponentActivity(), LauncherActions {
             lifecycleScope.launch { state.turnstile.snapTo(0f) }
         }
         live.stop()
+        com.winlauncher.app.core.GlobalStatusBar.setHomeVisible(false)
         super.onStop()
     }
 
@@ -435,6 +437,7 @@ class MainActivity : ComponentActivity(), LauncherActions {
         updater.onResumed()
         updater.dailyCheck(state.autoUpdate)
         state.resumeSignal++
+        com.winlauncher.app.core.GlobalStatusBar.sync(this)
         // Back from Android's page for the chosen way of locking: turn double-tap-to-lock on if it was allowed
         if (lockPending) {
             lockPending = false

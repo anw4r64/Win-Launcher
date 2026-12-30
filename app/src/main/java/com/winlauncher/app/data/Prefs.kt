@@ -270,6 +270,14 @@ class Prefs(context: Context) {
     var winStatusBar: Boolean
         get() = sp.getBoolean("win_status_bar", false)
         set(v) = sp.edit().putBoolean("win_status_bar", v).apply()
+    /** Non-root overlay status bar drawn over other apps (masks the system status bar visually). */
+    var globalStatusBar: Boolean
+        get() = sp.getBoolean("global_status_bar", false)
+        set(v) = sp.edit().putBoolean("global_status_bar", v).apply()
+    /** Pulling down on the top bar strip in other apps opens Win Launcher's Action Center overlay. */
+    var globalShadePull: Boolean
+        get() = sp.getBoolean("global_shade_pull", false)
+        set(v) = sp.edit().putBoolean("global_shade_pull", v).apply()
     var brightnessSlider: Boolean
         get() = sp.getBoolean("brightness_slider", true)
         set(v) = sp.edit().putBoolean("brightness_slider", v).apply()
