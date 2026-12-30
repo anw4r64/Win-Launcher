@@ -37,6 +37,10 @@
     <uses-permission
         android:name="android.permission.WRITE_SETTINGS"
         tools:ignore="ProtectedPermissions" />
+    <!-- Optional, granted once by the user via ADB pm grant: toggles system heads-up pop-up banners -->
+    <uses-permission
+        android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
     <!-- Updater: downloads a new version by itself only on Wi-Fi (or another unmetered network) -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Lock hidden apps: the phone's own fingerprint / face / PIN prompt -->

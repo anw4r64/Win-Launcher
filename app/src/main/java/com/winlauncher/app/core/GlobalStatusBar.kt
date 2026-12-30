@@ -622,3 +622,28 @@ object GlobalStatusBar {
         }
     }
 }
+
+/**
+ * Optional control for Android's global heads-up pop-up banner flag.
+ * Requires the user to grant WRITE_SECURE_SETTINGS once via ADB (`pm grant`);
+ * never bypasses Android security or affects Win Launcher's NotificationListener.
+ */
+object SystemNotifControl {
+    const val GRANT_CMD = "adb -s 127.0.0.1:5555 shell pm grant com.winlauncher.app android.permission.WRITE_SECURE_SETTINGS"
+    private const val KEY_HEADS_UP = "heads_up_notifications_enabled"
+
+    fun hasGrant(context: Context): Boolean =
+        context.checkSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    fun headsUpEnabled(context: Context): Boolean = runCatching {
+        Settings.Global.getInt(context.contentResolver, KEY_HEADS_UP, 1) != 0
+    }.getOrDefault(true)
+
+    fun setHeadsUpEnabled(context: Context, enabled: Boolean): Boolean {
+        if (!hasGrant(context)) return false
+        return runCatching {
+            Settings.Global.putInt(context.contentResolver, KEY_HEADS_UP, if (enabled) 1 else 0)
+        }.getOrDefault(false)
+    }
+}

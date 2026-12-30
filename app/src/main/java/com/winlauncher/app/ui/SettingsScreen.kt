@@ -254,6 +254,7 @@ internal val SETTINGS_INDEX: List<Triple<String, String, String>> = listOf(
     Triple("Windows Phone status bar", "action center", "status bar bilah status signal wifi battery"),
     Triple("Global status bar over other apps", "action center", "status bar bilah status overlay global other apps aplikasi lain double"),
     Triple("Pull down for Win Action Center", "action center", "shade pull down swipe geser turun notif sistem dnd popup"),
+    Triple("Hide system pop-up banners (heads-up)", "action center", "heads up popup banner notif sistem adb write secure settings"),
     Triple("Calculator", "calculator", "calc converter scientific"),
     Triple("Notes", "notes", "note memo"),
     Triple("Storage and memory", "storage", "space clean memory ram"),
@@ -685,6 +686,32 @@ private fun ActionCenterPage(state: LauncherState, actions: LauncherActions) {
             tr("Allow display over other apps"),
             tr("Required so the Win Launcher status bar and pull-down shade can appear over other apps.")
         ) { actions.startIntent(com.winlauncher.app.core.LockScreen.permissionIntent(overlayContext)) }
+    }
+    val hasSecureWrite = remember(state.resumeSignal) { com.winlauncher.app.core.SystemNotifControl.hasGrant(overlayContext) }
+    var headsUpOff by remember(state.resumeSignal) { androidx.compose.runtime.mutableStateOf(!com.winlauncher.app.core.SystemNotifControl.headsUpEnabled(overlayContext)) }
+    if (hasSecureWrite) {
+        SwitchRow(
+            tr("Hide system pop-up banners (heads-up)"),
+            tr("Stops floating system notification banners from appearing over apps. Win Launcher still receives all notifications and inline replies."),
+            headsUpOff, state.rounded
+        ) { off ->
+            if (com.winlauncher.app.core.SystemNotifControl.setHeadsUpEnabled(overlayContext, !off)) {
+                headsUpOff = off
+            } else {
+                android.widget.Toast.makeText(overlayContext, tr("Could not change system setting"), android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+        Hint(tr("Remember to turn this back off before uninstalling Win Launcher if you want system pop-up banners again."))
+    } else {
+        ActionRow(
+            tr("Enable heads-up toggle (copy 1× ADB command)"),
+            tr("Copies the pm grant command to your clipboard. Run it once in Termux so you can switch system pop-up banners off/on right here.")
+        ) {
+            val cb = overlayContext.getSystemService(android.content.ClipboardManager::class.java)
+            cb?.setPrimaryClip(android.content.ClipData.newPlainText("adb", com.winlauncher.app.core.SystemNotifControl.GRANT_CMD))
+            android.widget.Toast.makeText(overlayContext, tr("Command copied — paste it in Termux"), android.widget.Toast.LENGTH_SHORT).show()
+        }
+        Hint(com.winlauncher.app.core.SystemNotifControl.GRANT_CMD)
     }
     ActionRow(
         tr("Quiet system notification pop-ups (DND)"),

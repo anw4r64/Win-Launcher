@@ -1527,5 +1527,12 @@
   "Required so the Win Launcher status bar and pull-down shade can appear over other apps.": "Diperlukan agar bilah status dan panel tarik turun Win Launcher bisa tampil di atas aplikasi lain.",
   "Quiet system notification pop-ups (DND)": "Redam popup notifikasi sistem (DND)",
   "Opens Android's Do Not Disturb settings so you can silence system pop-up banners while Win Launcher keeps reading your notifications.": "Membuka setelan Jangan Ganggu Android agar banner popup sistem bisa diredam sementara Win Launcher tetap membaca notifikasimu.",
-  "Android 13 non-root limit: Settings, permission dialogs, and some banking apps still hide overlays, and system status bar icons cannot be removed without root.": "Batas Android 13 tanpa root: Setelan, dialog izin, dan beberapa aplikasi bank tetap menyembunyikan overlay, dan ikon notifikasi sistem tidak bisa dihapus tanpa root."
+  "Android 13 non-root limit: Settings, permission dialogs, and some banking apps still hide overlays, and system status bar icons cannot be removed without root.": "Batas Android 13 tanpa root: Setelan, dialog izin, dan beberapa aplikasi bank tetap menyembunyikan overlay, dan ikon notifikasi sistem tidak bisa dihapus tanpa root.",
+  "Hide system pop-up banners (heads-up)": "Matikan popup sistem (heads-up)",
+  "Stops floating system notification banners from appearing over apps. Win Launcher still receives all notifications and inline replies.": "Menghentikan banner notifikasi melayang dari sistem di atas aplikasi. Win Launcher tetap menerima semua notifikasi dan balas langsung.",
+  "Could not change system setting": "Gagal mengubah setelan sistem",
+  "Remember to turn this back off before uninstalling Win Launcher if you want system pop-up banners again.": "Ingat matikan saklar ini lagi sebelum uninstall Win Launcher jika ingin popup notifikasi sistem muncul kembali.",
+  "Enable heads-up toggle (copy 1× ADB command)": "Aktifkan saklar popup sistem (salin 1× perintah ADB)",
+  "Copies the pm grant command to your clipboard. Run it once in Termux so you can switch system pop-up banners off/on right here.": "Menyalin perintah pm grant ke clipboard. Jalankan sekali di Termux agar saklar ON/OFF popup sistem aktif di sini.",
+  "Command copied — paste it in Termux": "Perintah disalin — tempel di Termux"
 }
