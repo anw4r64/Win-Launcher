@@ -2,6 +2,12 @@ package com.winlauncher.app.ui
 
 import android.app.ActivityManager
 import android.content.Context
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -37,7 +43,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
+import kotlin.math.PI
+import kotlin.math.sin
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -231,22 +241,30 @@ fun MiniBatteryTile(battery: BatteryInfo?, accent: Color, wDp: Float, hDp: Float
     val numText = if (battery != null) "$level%" else "--"
     val small = hDp < 95f || wDp < 95f
     val numSize = if (small) 24 else 42
+    val phase = rememberWavePhase(if (battery?.charging == true) 2200 else 3800)
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(MiniOsColors.Surface)) {
-        val fullH = maxHeight
-        // Dark-background layer (white ink)
+    Box(Modifier.fillMaxSize().background(MiniOsColors.Surface)) {
+        // Soft back crest wave for liquid depth
+        if (frac > 0f) {
+            Canvas(Modifier.fillMaxSize()) {
+                val backWave = liquidWavePath(size.width, size.height, frac, -phase * 0.9f + 1.4f, if (small) 3.5.dp.toPx() else 5.5.dp.toPx(), cycles = 1.3f)
+                drawPath(backWave, color = accent.copy(alpha = 0.42f))
+            }
+        }
+        // Dark-background text layer (white ink)
         BatteryTileText(numText, label, battery?.charging == true, numSize, MiniOsColors.TextPrimary, MiniOsColors.TextMuted, small)
-        // Filled bottom-up accent layer (dark ink), pixel-clipped without re-layout
+        // Front animated liquid wave layer (solid accent + pixel-clipped dark ink!)
         if (frac > 0f) {
             Box(
                 Modifier
                     .fillMaxSize()
                     .drawWithContent {
-                        clipRect(top = size.height * (1f - frac)) {
+                        val wave = liquidWavePath(size.width, size.height, frac, phase, if (small) 3.dp.toPx() else 5.dp.toPx(), cycles = 1.5f)
+                        clipPath(wave) {
+                            drawRect(accent)
                             this@drawWithContent.drawContent()
                         }
                     }
-                    .background(accent)
             ) {
                 BatteryTileText(numText, label, battery?.charging == true, numSize, onFill, onFill.copy(alpha = 0.78f), small)
             }
@@ -497,20 +515,29 @@ fun MiniOsLockClock(
     val fillColor = if (hasPicture) accent.copy(alpha = 0.72f) else accent
     val fillInk = MiniOsColors.inkOn(accent)
 
+    val phase = rememberWavePhase(if (battery?.charging == true) 2600 else 4400)
     Box(Modifier.fillMaxSize()) {
+        // Soft secondary sloshing wave behind the main waterline for liquid depth
+        if (frac > 0f) {
+            Canvas(Modifier.fillMaxSize()) {
+                val backWave = liquidWavePath(size.width, size.height, frac, -phase * 0.85f + 1.6f, 11.dp.toPx(), cycles = 1.25f)
+                drawPath(backWave, color = fillColor.copy(alpha = 0.36f))
+            }
+        }
         // Unfilled upper layer (date, event, %, and giant clock in white)
         MiniLockDigitsLayer(hh, mm, dateLine, nextEventText, battery, showCharging, topInk, topInk.copy(alpha = 0.72f))
-        // Bottom-up battery fill layer: pixel-clipped drawWithContent guarantees ZERO offset/duplicate text!
+        // Front animated liquid wave fill: clipPath guarantees ZERO offset/duplicate text AND sloshes across digits!
         if (frac > 0f) {
             Box(
                 Modifier
                     .fillMaxSize()
                     .drawWithContent {
-                        clipRect(top = size.height * (1f - frac)) {
+                        val wave = liquidWavePath(size.width, size.height, frac, phase, 9.dp.toPx(), cycles = 1.4f)
+                        clipPath(wave) {
+                            drawRect(fillColor)
                             this@drawWithContent.drawContent()
                         }
                     }
-                    .background(fillColor)
             ) {
                 MiniLockDigitsLayer(hh, mm, dateLine, nextEventText, battery, showCharging, fillInk, fillInk.copy(alpha = 0.78f))
             }
@@ -568,4 +595,36 @@ private fun MiniLockDigitsLayer(
             )
         }
     }
+}
+
+/** Builds a smooth closed liquid wave region rising from the bottom to [levelFrac] (0..1). */
+private fun liquidWavePath(w: Float, h: Float, levelFrac: Float, phase: Float, ampPx: Float, cycles: Float = 1.6f): Path {
+    val path = Path()
+    val f = levelFrac.coerceIn(0f, 1f)
+    val baseY = h * (1f - f)
+    val effAmp = if (f <= 0.01f || f >= 0.99f) 0f else ampPx
+    val steps = 40
+    path.moveTo(0f, h)
+    for (i in 0..steps) {
+        val x = w * i / steps
+        val angle = (x / w.coerceAtLeast(1f)) * 2.0 * PI * cycles + phase
+        val y = (baseY + sin(angle).toFloat() * effAmp).coerceIn(0f, h)
+        path.lineTo(x, y)
+    }
+    path.lineTo(w, h)
+    path.close()
+    return path
+}
+
+/** Remember a smooth looping wave phase in radians (0..2PI). */
+@Composable
+private fun rememberWavePhase(durationMs: Int = 3400): Float {
+    val inf = rememberInfiniteTransition(label = "liquidWave")
+    val phase by inf.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(tween(durationMs, easing = LinearEasing), RepeatMode.Restart),
+        label = "wavePhase"
+    )
+    return phase
 }
