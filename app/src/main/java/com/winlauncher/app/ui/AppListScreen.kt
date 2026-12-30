@@ -73,6 +73,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -236,7 +237,7 @@ fun AppListScreen(
     val settingsShown = !selecting && (q.isEmpty() || matches("win settings", q) || matches(tr("win settings"), q))
     // Recent apps: a row of icons above the list (not while searching or selecting); hidden apps stay out
     val byKey = remember(apps) { apps.associateBy { it.key } }
-    val recentApps = if (q.isEmpty() && !selecting && state.showRecents) state.recents.mapNotNull { byKey[it] }.filter { it.key !in hidden }.take(5) else emptyList()
+    val recentApps = if (q.isEmpty() && !selecting && state.showRecents) state.recents.mapNotNull { byKey[it] }.filter { it.key !in hidden }.take(6) else emptyList()
     // A search also finds people and settings pages
     val contacts by produceState(emptyList<Person>(), q) {
         value = if (q.length >= 2) { kotlinx.coroutines.delay(150); repo.searchContacts(q) } else emptyList()
@@ -498,18 +499,81 @@ private fun LetterBox(letter: String, rounded: Boolean, modifier: Modifier, onCl
 @Composable
 private fun RecentRow(apps: List<AppItem>, repo: AppRepository, state: LauncherState, onLaunch: (AppItem) -> Unit) {
     val p = LocalPalette.current
-    Column(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 4.dp)) {
-        BasicText(tr("recent"), style = textStyle(15, FontWeight.SemiBold, p.muted), modifier = Modifier.padding(bottom = 8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            apps.forEach { app ->
-                val icon by produceState<ImageBitmap?>(null, app.key, state.whiteIcons, state.iconPack, state.customs[app.key]?.icon) {
-                    value = repo.icon(app, state.whiteIcons, 160, state.iconPack, state.customs[app.key]?.icon)
+    val panelShape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp)
+    val cardShape = androidx.compose.foundation.shape.RoundedCornerShape(11.dp)
+    val panelBg = if (p.dark) Color(0xFF151A23) else Color(0xFFF3F5F8)
+    val cardBg = if (p.dark) Color(0xFF1E2532) else Color.White
+    val borderColor = if (p.dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.07f)
+
+    // Windows 11 Start "Recommended" frosted-style rounded 2-column grid panel
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = 12.dp, bottom = 8.dp)
+            .clip(panelShape)
+            .background(panelBg)
+            .border(1.dp, borderColor, panelShape)
+            .padding(12.dp)
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(bottom = 10.dp, start = 2.dp, end = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            BasicText(tr("recent").replaceFirstChar { it.uppercase() }, style = textStyle(14, FontWeight.SemiBold, p.fg))
+            Box(
+                Modifier
+                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(50))
+                    .background(if (p.dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f))
+                    .padding(horizontal = 8.dp, vertical = 2.dp)
+            ) {
+                BasicText("${apps.size}", style = textStyle(11, FontWeight.SemiBold, p.muted))
+            }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            apps.chunked(2).forEach { pair ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    pair.forEach { app ->
+                        val icon by produceState<ImageBitmap?>(null, app.key, state.iconPack, state.customs[app.key]?.icon) {
+                            value = repo.icon(app, false, 160, state.iconPack, state.customs[app.key]?.icon)
+                        }
+                        Row(
+                            Modifier
+                                .weight(1f)
+                                .clip(cardShape)
+                                .background(cardBg)
+                                .border(1.dp, borderColor, cardShape)
+                                .plainClick(tr("Open {0}", app.label)) { onLaunch(app) }
+                                .padding(horizontal = 9.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(34.dp)
+                                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                                    .background(if (p.dark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.04f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                icon?.let { SquareIcon(it, state.customs[app.key]?.fillsTile == true, 26.dp, true) }
+                            }
+                            Spacer(Modifier.width(9.dp))
+                            Column(Modifier.weight(1f)) {
+                                BasicText(
+                                    state.customs[app.key]?.label ?: app.label,
+                                    style = textStyle(13, FontWeight.SemiBold, p.fg),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                BasicText(
+                                    tr("recent"),
+                                    style = textStyle(10, color = p.muted),
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                    if (pair.size == 1) Spacer(Modifier.weight(1f))
                 }
-                val tint = state.customs[app.key]?.tileColor?.let { Color(it) } ?: p.accent
-                Box(
-                    Modifier.size(52.dp).background(tint, shapeOf(state.rounded)).plainClick(tr("Open {0}", app.label)) { onLaunch(app) },
-                    contentAlignment = Alignment.Center
-                ) { icon?.let { SquareIcon(it, state.customs[app.key]?.fillsTile == true, 34.dp, state.rounded) } }
             }
         }
     }

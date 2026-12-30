@@ -13,6 +13,10 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,6 +36,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -230,19 +236,19 @@ fun MiniBatteryTile(battery: BatteryInfo?, accent: Color, wDp: Float, hDp: Float
         val fullH = maxHeight
         // Dark-background layer (white ink)
         BatteryTileText(numText, label, battery?.charging == true, numSize, MiniOsColors.TextPrimary, MiniOsColors.TextMuted, small)
-        // Filled bottom-up accent layer (dark ink), clipped to exact battery percentage
+        // Filled bottom-up accent layer (dark ink), pixel-clipped without re-layout
         if (frac > 0f) {
             Box(
                 Modifier
-                    .fillMaxWidth()
-                    .height(fullH * frac)
-                    .align(Alignment.BottomCenter)
+                    .fillMaxSize()
+                    .drawWithContent {
+                        clipRect(top = size.height * (1f - frac)) {
+                            this@drawWithContent.drawContent()
+                        }
+                    }
                     .background(accent)
-                    .clipToBounds()
             ) {
-                Box(Modifier.fillMaxWidth().height(fullH).align(Alignment.BottomCenter)) {
-                    BatteryTileText(numText, label, battery?.charging == true, numSize, onFill, onFill.copy(alpha = 0.78f), small)
-                }
+                BatteryTileText(numText, label, battery?.charging == true, numSize, onFill, onFill.copy(alpha = 0.78f), small)
             }
         }
     }
@@ -491,23 +497,22 @@ fun MiniOsLockClock(
     val fillColor = if (hasPicture) accent.copy(alpha = 0.72f) else accent
     val fillInk = MiniOsColors.inkOn(accent)
 
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val fullH = maxHeight
-        // Unfilled upper layer
-        MiniLockDigitsLayer(hh, mm, dateLine, nextEventText, battery, showCharging, topInk, topInk.copy(alpha = 0.7f))
-        // Bottom-up battery fill layer with split dark ink on the clock digits
+    Box(Modifier.fillMaxSize()) {
+        // Unfilled upper layer (date, event, %, and giant clock in white)
+        MiniLockDigitsLayer(hh, mm, dateLine, nextEventText, battery, showCharging, topInk, topInk.copy(alpha = 0.72f))
+        // Bottom-up battery fill layer: pixel-clipped drawWithContent guarantees ZERO offset/duplicate text!
         if (frac > 0f) {
             Box(
                 Modifier
-                    .fillMaxWidth()
-                    .height(fullH * frac)
-                    .align(Alignment.BottomCenter)
+                    .fillMaxSize()
+                    .drawWithContent {
+                        clipRect(top = size.height * (1f - frac)) {
+                            this@drawWithContent.drawContent()
+                        }
+                    }
                     .background(fillColor)
-                    .clipToBounds()
             ) {
-                Box(Modifier.fillMaxWidth().height(fullH).align(Alignment.BottomCenter)) {
-                    MiniLockDigitsLayer(hh, mm, dateLine, nextEventText, battery, showCharging, fillInk, fillInk.copy(alpha = 0.78f))
-                }
+                MiniLockDigitsLayer(hh, mm, dateLine, nextEventText, battery, showCharging, fillInk, fillInk.copy(alpha = 0.78f))
             }
         }
     }
@@ -524,10 +529,16 @@ private fun MiniLockDigitsLayer(
     primary: Color,
     secondary: Color
 ) {
-    BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 48.dp)) {
-        val digitSize = (maxWidth.value * 0.56f).coerceIn(140f, 220f).sp
-        val lineH = (maxWidth.value * 0.49f).coerceIn(124f, 194f).sp
-        Column(Modifier.align(Alignment.TopStart).padding(top = 18.dp)) {
+    BoxWithConstraints(
+        Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.statusBars)
+            .windowInsetsPadding(WindowInsets.navigationBars)
+            .padding(horizontal = 24.dp)
+    ) {
+        val digitSize = (maxWidth.value * 0.56f).coerceIn(140f, 210f).sp
+        val lineH = (maxWidth.value * 0.49f).coerceIn(124f, 186f).sp
+        Column(Modifier.align(Alignment.TopStart).padding(top = 14.dp)) {
             BasicText(dateLine, style = textStyle(19, FontWeight.Normal, primary), maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (!nextEventText.isNullOrBlank()) {
                 Spacer(Modifier.height(3.dp))
@@ -540,7 +551,7 @@ private fun MiniLockDigitsLayer(
             }
         }
         Column(
-            Modifier.align(Alignment.CenterStart).padding(top = 24.dp),
+            Modifier.align(Alignment.BottomStart).padding(bottom = 78.dp),
             verticalArrangement = Arrangement.spacedBy((-8).dp)
         ) {
             BasicText(

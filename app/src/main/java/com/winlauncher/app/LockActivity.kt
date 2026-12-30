@@ -54,7 +54,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -446,9 +449,10 @@ private fun LockContent(
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
                             tracker.addPosition(change.uptimeMillis, change.position)
                             if (!change.pressed) { tapTaken = change.isConsumed; break }
-                            val dy = change.positionChange().y
+                            val delta = change.positionChange()
+                            val dy = delta.y
                             travelled += dy
-                            if (!dragging && abs(travelled) > slop) dragging = true
+                            if (!dragging && abs(travelled) > slop && abs(travelled) > abs(delta.x) * 1.4f) dragging = true
                             if (dragging) {
                                 change.consume()
                                 pos = (pos + dy).coerceIn(-h, 0f)
@@ -558,39 +562,95 @@ private fun LockFace(
                 .padding(
                     start = 22.dp,
                     end = 22.dp,
-                    top = if (musicVisible) 118.dp else 20.dp,
-                    bottom = if (imeOpen) 12.dp else 46.dp
+                    top = if (miniOsLock) (if (musicVisible) 150.dp else 98.dp) else (if (musicVisible) 118.dp else 20.dp),
+                    bottom = if (imeOpen) 12.dp else 32.dp
                 ),
-            verticalArrangement = Arrangement.Bottom
+            verticalArrangement = if (miniOsLock && !imeOpen) Arrangement.SpaceBetween else Arrangement.Bottom
         ) {
             if ((showNotifs || replyKey != null) && notifs.isNotEmpty()) {
                 val visibleNotifs = if (replyKey != null) {
                     notifs.filter { it.key == replyKey }.ifEmpty { notifs }
                 } else notifs
-                LazyColumn(
-                    modifier = Modifier.weight(1f, fill = false).fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom)
-                ) {
-                    items(visibleNotifs, key = { it.key }) { item ->
-                        LockNotifCard(
-                            item = item,
-                            now = now,
-                            ink = ink,
-                            lightBg = bottomLight,
-                            accent = accent,
-                            appIcons = appIcons,
-                            replying = replyKey == item.key,
-                            onStartReply = { onReplyKeyChange(item.key) },
-                            onCloseReply = { onReplyKeyChange(null) },
-                            onOpen = { onOpenNotification(item) },
-                            onDismiss = {
-                                if (replyKey == item.key) onReplyKeyChange(null)
-                                NotificationHub.dismiss(item.key)
+                if (miniOsLock && replyKey == null) {
+                    // Single horizontal swipeable row placed cleanly right below the battery % line!
+                    val pagerState = rememberPagerState(pageCount = { visibleNotifs.size })
+                    Column(Modifier.fillMaxWidth()) {
+                        HorizontalPager(
+                            state = pagerState,
+                            pageSpacing = 10.dp,
+                            modifier = Modifier.fillMaxWidth()
+                        ) { page ->
+                            val item = visibleNotifs[page]
+                            LockNotifCard(
+                                item = item,
+                                now = now,
+                                ink = Color(0xFFF3F6FA),
+                                lightBg = false,
+                                accent = accent,
+                                appIcons = appIcons,
+                                replying = false,
+                                compact = true,
+                                onStartReply = { onReplyKeyChange(item.key) },
+                                onCloseReply = { onReplyKeyChange(null) },
+                                onOpen = { onOpenNotification(item) },
+                                onDismiss = { NotificationHub.dismiss(item.key) }
+                            )
+                        }
+                        if (visibleNotifs.size > 1) {
+                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    val dots = minOf(visibleNotifs.size, 8)
+                                    val activeDot = pagerState.currentPage.coerceIn(0, dots - 1)
+                                    repeat(dots) { idx ->
+                                        Box(
+                                            Modifier
+                                                .size(width = if (idx == activeDot) 14.dp else 5.dp, height = 5.dp)
+                                                .clip(CircleShape)
+                                                .background(if (idx == activeDot) accent else Color.White.copy(alpha = 0.4f))
+                                        )
+                                    }
+                                }
+                                BasicText(
+                                    "${pagerState.currentPage + 1} / ${visibleNotifs.size}",
+                                    style = textStyle(11, FontWeight.SemiBold, Color.White.copy(alpha = 0.8f))
+                                )
                             }
-                        )
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f, fill = false).fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom)
+                    ) {
+                        items(visibleNotifs, key = { it.key }) { item ->
+                            LockNotifCard(
+                                item = item,
+                                now = now,
+                                ink = if (miniOsLock) Color(0xFFF3F6FA) else ink,
+                                lightBg = if (miniOsLock) false else bottomLight,
+                                accent = accent,
+                                appIcons = appIcons,
+                                replying = replyKey == item.key,
+                                compact = false,
+                                onStartReply = { onReplyKeyChange(item.key) },
+                                onCloseReply = { onReplyKeyChange(null) },
+                                onOpen = { onOpenNotification(item) },
+                                onDismiss = {
+                                    if (replyKey == item.key) onReplyKeyChange(null)
+                                    NotificationHub.dismiss(item.key)
+                                }
+                            )
+                        }
                     }
                 }
-                if (!imeOpen) Spacer(Modifier.height(14.dp))
+                if (!imeOpen && !miniOsLock) Spacer(Modifier.height(14.dp))
+            } else if (miniOsLock && !imeOpen) {
+                Spacer(Modifier.height(1.dp))
             }
 
             if (!imeOpen && !miniOsLock) {
@@ -883,6 +943,7 @@ private fun LockNotifCard(
     accent: Color,
     appIcons: Boolean,
     replying: Boolean,
+    compact: Boolean = false,
     onStartReply: () -> Unit,
     onCloseReply: () -> Unit,
     onOpen: () -> Unit,
@@ -898,8 +959,8 @@ private fun LockNotifCard(
             pm.getApplicationLabel(pm.getApplicationInfo(item.packageName, 0)).toString()
         }.getOrNull()
     }
-    val cardBg = if (lightBg) Color.White.copy(alpha = 0.72f) else Color(0xCC0D1117)
-    val barColor = ink.copy(alpha = 0.9f)
+    val cardBg = if (lightBg) Color.White.copy(alpha = 0.85f) else Color(0xEE181C22)
+    val barColor = accent
     var replyText by remember(item.key) { mutableStateOf("") }
     var sendFailed by remember(item.key) { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
@@ -926,11 +987,14 @@ private fun LockNotifCard(
         }
     }
 
+    val cardShape = RoundedCornerShape(10.dp)
     Row(
         Modifier
             .fillMaxWidth()
             .height(IntrinsicSize.Min)
+            .clip(cardShape)
             .background(cardBg)
+            .border(1.dp, if (lightBg) Color.Black.copy(alpha = 0.1f) else Color.White.copy(alpha = 0.12f), cardShape)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
@@ -950,7 +1014,7 @@ private fun LockNotifCard(
         Column(
             Modifier
                 .weight(1f)
-                .padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 10.dp)
+                .padding(start = 11.dp, end = 6.dp, top = if (compact) 7.dp else 10.dp, bottom = if (compact) 7.dp else 10.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 when {
@@ -1006,15 +1070,15 @@ private fun LockNotifCard(
                 BasicText(
                     item.text,
                     style = lockText(14, color = ink.copy(alpha = 0.9f)),
-                    maxLines = if (replying) 5 else 2,
+                    maxLines = when { replying -> 5; compact -> 1; else -> 2 },
                     overflow = TextOverflow.Ellipsis
                 )
             }
             if (item.canReply && !replying) {
-                Spacer(Modifier.height(5.dp))
+                Spacer(Modifier.height(4.dp))
                 BasicText(
                     tr("reply"),
-                    style = lockText(13, FontWeight.SemiBold, ink),
+                    style = lockText(12, FontWeight.SemiBold, accent),
                     modifier = Modifier
                         .semantics { contentDescription = tr("Reply to {0}", item.title) }
                         .clickable(
