@@ -75,6 +75,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Color
@@ -88,6 +89,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -107,7 +109,8 @@ import com.winlauncher.app.service.NotifItem
 import com.winlauncher.app.service.NotificationHub
 import com.winlauncher.app.ui.Glyph
 import com.winlauncher.app.ui.MiniOsColors
-import com.winlauncher.app.ui.MiniOsLockClock
+import com.winlauncher.app.ui.MiniOsLockBody
+import com.winlauncher.app.ui.MiniOsLockHeader
 import com.winlauncher.app.ui.Glyphs
 import com.winlauncher.app.ui.textStyle
 import androidx.lifecycle.lifecycleScope
@@ -371,6 +374,8 @@ private fun LockContent(
     val density = LocalDensity.current
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val h = constraints.maxHeight.toFloat()
+        val bodyH = remember { floatArrayOf(0f) }
+        fun liftH(): Float = if (miniOsLock && bodyH[0] > 0f) bodyH[0] else h
         val bounce = with(density) { 14.dp.toPx() }
         var gone by remember { mutableStateOf(false) }
 
@@ -378,7 +383,7 @@ private fun LockContent(
             if (gone) return
             gone = true
             scope.launch {
-                curtain.animateTo(-h, tween(260, easing = FlyEase), initialVelocity = velocity.coerceAtMost(0f))
+                curtain.animateTo(-liftH(), tween(260, easing = FlyEase), initialVelocity = velocity.coerceAtMost(0f))
                 onGone()
             }
         }
@@ -418,129 +423,208 @@ private fun LockContent(
         LaunchedEffect(dropSignal) {
             if (dropSignal == 0) return@LaunchedEffect
             gone = false
-            curtain.snapTo(-h)
+            curtain.snapTo(-liftH())
             dropBack()
         }
 
-        Box(
-            Modifier
-                .fillMaxSize()
-                .graphicsLayer { translationY = curtain.value }
-                .background(Color.Black)
-                .semantics {
-                    contentDescription = tr("Lock screen. Swipe up to unlock.")
-                    // With TalkBack a drag is hard: a double-tap unlocks
-                    onClick(label = tr("Unlock")) { flyAway(); true }
-                }
-                .pointerInput(h, replyKey) {
-                    val slop = viewConfiguration.touchSlop
-                    // A fifth of the screen, or a quick flick (in dp per second, the same feel on every screen)
-                    val flick = 450.dp.toPx()
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        if (gone || replyKey != null) return@awaitEachGesture
-                        scope.launch { curtain.stop() }
-                        val tracker = VelocityTracker()
-                        tracker.addPosition(down.uptimeMillis, down.position)
-                        var travelled = 0f
-                        var pos = curtain.value
-                        var dragging = false
-                        var tapTaken = false
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            tracker.addPosition(change.uptimeMillis, change.position)
-                            if (!change.pressed) { tapTaken = change.isConsumed; break }
-                            val delta = change.positionChange()
-                            val dy = delta.y
-                            travelled += dy
-                            if (!dragging && abs(travelled) > slop && abs(travelled) > abs(delta.x) * 1.4f) dragging = true
-                            if (dragging) {
-                                change.consume()
-                                pos = (pos + dy).coerceIn(-h, 0f)
-                                val next = pos
-                                scope.launch { curtain.snapTo(next) }
-                            }
+        val context = androidx.compose.ui.platform.LocalContext.current
+        var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+        LaunchedEffect(Unit) {
+            while (true) {
+                now = System.currentTimeMillis()
+                delay(60_000L - now % 60_000L + 50L)
+            }
+        }
+        val song = live.nowPlaying
+        val songKey = song?.let { "${it.packageName}|${it.title}" }
+        var dismissedSong by remember { mutableStateOf(LockScreen.dismissedSong) }
+        val musicVisible = showMusic && song != null && songKey != dismissedSong
+        val dragModifier = Modifier
+            .semantics {
+                contentDescription = tr("Lock screen. Swipe up to unlock.")
+                onClick(label = tr("Unlock")) { flyAway(); true }
+            }
+            .pointerInput(h, replyKey, miniOsLock) {
+                val slop = viewConfiguration.touchSlop
+                val flick = 450.dp.toPx()
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (gone || replyKey != null) return@awaitEachGesture
+                    scope.launch { curtain.stop() }
+                    val tracker = VelocityTracker()
+                    tracker.addPosition(down.uptimeMillis, down.position)
+                    var travelled = 0f
+                    var pos = curtain.value
+                    var dragging = false
+                    var tapTaken = false
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        tracker.addPosition(change.uptimeMillis, change.position)
+                        if (!change.pressed) { tapTaken = change.isConsumed; break }
+                        val delta = change.positionChange()
+                        val dy = delta.y
+                        travelled += dy
+                        if (!dragging && abs(travelled) > slop && abs(travelled) > abs(delta.x) * 1.4f) dragging = true
+                        if (dragging) {
+                            change.consume()
+                            val maxLift = liftH()
+                            pos = (pos + dy).coerceIn(-maxLift, 0f)
+                            val next = pos
+                            scope.launch { curtain.snapTo(next) }
                         }
-                        val speed = tracker.calculateVelocity().y
-                        when {
-                            !dragging -> if (!tapTaken) tapBounce()
-                            -pos > h / 5f || speed < -flick -> flyAway(speed)
-                            else -> dropBack()
+                    }
+                    val speed = tracker.calculateVelocity().y
+                    val threshold = liftH() / 5f
+                    when {
+                        !dragging -> if (!tapTaken) tapBounce()
+                        -pos > threshold || speed < -flick -> flyAway(speed)
+                        else -> dropBack()
+                    }
+                }
+            }
+
+        if (miniOsLock) {
+            val ev = live.nextEvent
+            val evText = if (showEvent && ev != null && ev.startMs - now < 24 * 3600_000L && (ev.endMs > now || ev.allDay)) {
+                "${ev.title} · ${eventWhen(context, ev.startMs, ev.endMs, ev.allDay, ev.location, now)}"
+            } else null
+            // Top header stays stationary above the clip line; only the bottom section scrolls up to unlock.
+            Column(Modifier.fillMaxSize()) {
+                Box(Modifier.fillMaxWidth()) {
+                    MiniOsLockHeader(
+                        now = now,
+                        nextEventText = evText,
+                        battery = live.battery,
+                        showCharging = showCharging,
+                        lightBg = bottomLight && picture != null,
+                        hasPicture = picture != null
+                    )
+                    AnimatedVisibility(
+                        visible = musicVisible,
+                        enter = slideInVertically(tween(320)) { -it },
+                        exit = slideOutVertically(tween(220)) { -it },
+                        modifier = Modifier.align(Alignment.TopCenter)
+                    ) {
+                        if (song != null) MusicStrip(live, song.title, song.artist, song.playing, topLight) {
+                            LockScreen.dismissedSong = songKey
+                            dismissedSong = songKey
                         }
                     }
                 }
-        ) {
-            if (picture != null) {
-                Image(picture, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-            } else {
-                Box(Modifier.fillMaxSize().background(if (miniOsLock) MiniOsColors.ObsidianBg else accent))
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .clipToBounds()
+                        .onSizeChanged { bodyH[0] = it.height.toFloat() }
+                ) {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { translationY = curtain.value }
+                            .background(if (picture != null) Color.Transparent else MiniOsColors.ObsidianBg)
+                            .then(dragModifier)
+                    ) {
+                        if (picture != null) {
+                            Image(picture, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                        }
+                        MiniOsLockBody(
+                            now = now,
+                            battery = live.battery,
+                            accent = accent,
+                            lightBg = bottomLight && picture != null,
+                            hasPicture = picture != null
+                        )
+                        LockFaceBody(
+                            now = now,
+                            live = live,
+                            showEvent = showEvent,
+                            showCounts = showCounts,
+                            ink = if (bottomLight) Color.Black else Color.White,
+                            bottomLight = bottomLight,
+                            appIcons = appIcons,
+                            weather = weather,
+                            showSteps = showSteps,
+                            showCharging = showCharging,
+                            accent = accent,
+                            showAlarm = showAlarm,
+                            miniOsLock = true,
+                            musicVisible = false,
+                            replyKey = replyKey,
+                            onReplyKeyChange = onReplyKeyChange,
+                            onOpenNotification = onOpenNotification
+                        )
+                    }
+                }
             }
-            // Darker at the bottom, where the time and date sit
-            // A shade at the bottom, where the time and date sit: dark under white text, light under black text
-            val shade = if (bottomLight) Color.White else Color.Black
-            if (!miniOsLock) {
+        } else {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { translationY = curtain.value }
+                    .background(Color.Black)
+                    .then(dragModifier)
+            ) {
+                if (picture != null) {
+                    Image(picture, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                } else {
+                    Box(Modifier.fillMaxSize().background(accent))
+                }
+                val shade = if (bottomLight) Color.White else Color.Black
                 Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.45f to Color.Transparent, 0.8f to shade.copy(alpha = 0.35f), 1f to shade.copy(alpha = 0.5f))))
+                Box(Modifier.fillMaxSize()) {
+                    AnimatedVisibility(
+                        visible = musicVisible,
+                        enter = slideInVertically(tween(320)) { -it },
+                        exit = slideOutVertically(tween(220)) { -it },
+                        modifier = Modifier.align(Alignment.TopCenter)
+                    ) {
+                        if (song != null) MusicStrip(live, song.title, song.artist, song.playing, topLight) {
+                            LockScreen.dismissedSong = songKey
+                            dismissedSong = songKey
+                        }
+                    }
+                    LockFaceBody(
+                        now = now,
+                        live = live,
+                        showEvent = showEvent,
+                        showCounts = showCounts,
+                        ink = if (bottomLight) Color.Black else Color.White,
+                        bottomLight = bottomLight,
+                        appIcons = appIcons,
+                        weather = weather,
+                        showSteps = showSteps,
+                        showCharging = showCharging,
+                        accent = accent,
+                        showAlarm = showAlarm,
+                        miniOsLock = false,
+                        musicVisible = musicVisible,
+                        replyKey = replyKey,
+                        onReplyKeyChange = onReplyKeyChange,
+                        onOpenNotification = onOpenNotification
+                    )
+                }
             }
-            LockFace(live, showMusic, showEvent, showCounts, if (bottomLight) Color.Black else Color.White, topLight, bottomLight, appIcons, weather, showSteps, showCharging, accent, showAlarm, miniOsLock, picture != null, replyKey, onReplyKeyChange, onOpenNotification)
         }
     }
 }
 
 @Composable
-private fun LockFace(
-    live: LiveInfo, showMusic: Boolean, showEvent: Boolean, showCounts: Boolean, ink: Color, topLight: Boolean, bottomLight: Boolean, appIcons: Boolean,
+private fun LockFaceBody(
+    now: Long,
+    live: LiveInfo, showEvent: Boolean, showCounts: Boolean, ink: Color, bottomLight: Boolean, appIcons: Boolean,
     weather: com.winlauncher.app.core.WeatherRepository?, showSteps: Boolean, showCharging: Boolean, accent: Color, showAlarm: Boolean,
-    miniOsLock: Boolean, hasPicture: Boolean,
+    miniOsLock: Boolean, musicVisible: Boolean,
     replyKey: String?, onReplyKeyChange: (String?) -> Unit, onOpenNotification: (NotifItem) -> Unit
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            now = System.currentTimeMillis()
-            delay(60_000L - now % 60_000L + 50L)
-        }
-    }
     val locale = Locale.getDefault()
     val time = SimpleDateFormat(if (DateFormat.is24HourFormat(context)) "H:mm" else "h:mm", locale).format(Date(now))
     val weekday = SimpleDateFormat("EEEE", locale).format(Date(now))
     val day = SimpleDateFormat(DateFormat.getBestDateTimePattern(locale, "MMMMd"), locale).format(Date(now))
 
     Box(Modifier.fillMaxSize()) {
-        // Mini OS giant stacked clock with bottom-up battery fill meter
-        if (miniOsLock) {
-            val ev = live.nextEvent
-            val evText = if (showEvent && ev != null && ev.startMs - now < 24 * 3600_000L && (ev.endMs > now || ev.allDay)) {
-                "${ev.title} · ${eventWhen(context, ev.startMs, ev.endMs, ev.allDay, ev.location, now)}"
-            } else null
-            MiniOsLockClock(
-                now = now,
-                nextEventText = evText,
-                battery = live.battery,
-                showCharging = showCharging,
-                accent = accent,
-                lightBg = bottomLight && hasPicture,
-                hasPicture = hasPicture
-            )
-        }
-        // The song playing slides down from the top
-        val song = live.nowPlaying
-        val songKey = song?.let { "${it.packageName}|${it.title}" }
-        var dismissed by remember { mutableStateOf(LockScreen.dismissedSong) }
-        AnimatedVisibility(
-            visible = showMusic && song != null && songKey != dismissed,
-            enter = slideInVertically(tween(320)) { -it },
-            exit = slideOutVertically(tween(220)) { -it },
-            modifier = Modifier.align(Alignment.TopCenter)
-        ) {
-            if (song != null) MusicStrip(live, song.title, song.artist, song.playing, topLight) {
-                // Closed: gone from the lock screen until another song plays (the music keeps playing)
-                LockScreen.dismissedSong = songKey
-                dismissed = songKey
-            }
-        }
-
         val allItems by NotificationHub.items.collectAsState()
         val notifs = remember(allItems, context.packageName) {
             allItems.filter { it.packageName != context.packageName && !it.media }.take(20)
@@ -548,7 +632,6 @@ private fun LockFace(
         val density = LocalDensity.current
         val imeOpen = WindowInsets.ime.getBottom(density) > 0
         var showNotifs by remember { mutableStateOf(true) }
-        val musicVisible = showMusic && song != null && songKey != dismissed
 
         // If the notification being replied to disappears (sent or dismissed), close reply mode
         LaunchedEffect(notifs, replyKey) {
@@ -558,13 +641,13 @@ private fun LockFace(
         Column(
             Modifier
                 .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.statusBars)
+                .then(if (miniOsLock) Modifier else Modifier.windowInsetsPadding(WindowInsets.statusBars))
                 .windowInsetsPadding(WindowInsets.navigationBars)
                 .imePadding()
                 .padding(
                     start = 22.dp,
                     end = 22.dp,
-                    top = if (miniOsLock) (if (musicVisible) 150.dp else 98.dp) else (if (musicVisible) 118.dp else 20.dp),
+                    top = if (miniOsLock) 10.dp else (if (musicVisible) 118.dp else 20.dp),
                     bottom = if (imeOpen) 12.dp else 32.dp
                 ),
             verticalArrangement = if (miniOsLock && !imeOpen) Arrangement.SpaceBetween else Arrangement.Bottom

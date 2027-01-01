@@ -566,38 +566,47 @@ fun StartScreen(
             }
         }
 
-        Column(
-            Modifier
-                .fillMaxSize()
-                // Taps that reach here hit empty space (tiles and buttons take their own)
-                .pointerInput(state.doubleTapLock, state.editingId != null) {
-                    detectTapGestures(
-                        onDoubleTap = if (state.doubleTapLock && state.editingId == null) ({ _: Offset -> onDoubleTapEmpty() }) else null,
-                        // Holding an empty spot: the menu to add a widget or a tile, or open Win Settings
-                        onLongPress = {
-                            if (state.editingId == null && state.phase == Phase.Idle) {
-                                hapt(com.winlauncher.app.core.Feel.Thud)
-                                onHoldEmpty()
-                            }
-                        },
-                        onTap = { if (state.editingId != null) { hapt(com.winlauncher.app.core.Feel.Tick); state.editingId = null } }
+        Column(Modifier.fillMaxSize()) {
+            if (state.miniOsLook) {
+                Column(Modifier.fillMaxWidth()) {
+                    Spacer(Modifier.windowInsetsTopHeight(WindowInsets.topBar))
+                    Spacer(Modifier.height(state.topSpace.dp))
+                    MiniStartHeader(
+                        live = live,
+                        now = now,
+                        accent = p.accent,
+                        rounded = state.rounded,
+                        active = active,
+                        onTapMemory = { state.innerApp = InnerApp.Storage }
                     )
                 }
-                .nestedScroll(pullDown)
-                .verticalScroll(scroll, enabled = state.phase == Phase.Idle)
-        ) {
-            Spacer(Modifier.windowInsetsTopHeight(WindowInsets.topBar))
-            Spacer(Modifier.height(state.topSpace.dp))
-            if (state.miniOsLook) {
-                MiniStartHeader(
-                    live = live,
-                    now = now,
-                    accent = p.accent,
-                    rounded = state.rounded,
-                    active = active,
-                    onTapMemory = { state.innerApp = InnerApp.Storage }
-                )
             }
+            Column(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clipToBounds()
+                    // Taps that reach here hit empty space (tiles and buttons take their own)
+                    .pointerInput(state.doubleTapLock, state.editingId != null) {
+                        detectTapGestures(
+                            onDoubleTap = if (state.doubleTapLock && state.editingId == null) ({ _: Offset -> onDoubleTapEmpty() }) else null,
+                            // Holding an empty spot: the menu to add a widget or a tile, or open Win Settings
+                            onLongPress = {
+                                if (state.editingId == null && state.phase == Phase.Idle) {
+                                    hapt(com.winlauncher.app.core.Feel.Thud)
+                                    onHoldEmpty()
+                                }
+                            },
+                            onTap = { if (state.editingId != null) { hapt(com.winlauncher.app.core.Feel.Tick); state.editingId = null } }
+                        )
+                    }
+                    .nestedScroll(pullDown)
+                    .verticalScroll(scroll, enabled = state.phase == Phase.Idle)
+            ) {
+                if (!state.miniOsLook) {
+                    Spacer(Modifier.windowInsetsTopHeight(WindowInsets.topBar))
+                    Spacer(Modifier.height(state.topSpace.dp))
+                }
             if (!state.isDefaultHome) {
                 DefaultHomeCard(state.rounded, onOpenHomeSettings)
                 Spacer(Modifier.height(16.dp))
@@ -742,6 +751,7 @@ fun StartScreen(
             // Room to scroll Start up above the keyboard while replying (zero otherwise)
             Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.ime))
             Spacer(Modifier.height(with(density) { (if (state.sizingId != null && state.editingId != null) pickerH.intValue else 0).toDp() }))
+            }
         }
 
         // Edit mode: every size at once for the tile being edited (the resize button opens it)

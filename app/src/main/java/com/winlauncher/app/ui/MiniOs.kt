@@ -495,12 +495,50 @@ fun MiniWeatherTile(weather: WeatherNow?, fahrenheit: Boolean, hasPlace: Boolean
  * Full-screen bottom-up accent fill matching real battery %, splitting giant 2-row clock digits
  * cleanly between crisp white (unfilled obsidian area) and dark ink (filled accent area).
  */
+/** Fixed top header on the Mini OS lock screen (date, event, battery %): stays still while the body slides up. */
 @Composable
-fun MiniOsLockClock(
+fun MiniOsLockHeader(
     now: Long,
     nextEventText: String?,
     battery: BatteryInfo?,
     showCharging: Boolean,
+    lightBg: Boolean,
+    hasPicture: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val locale = Locale.getDefault()
+    val dateLine = SimpleDateFormat("EEEE, d MMMM", locale).format(Date(now))
+    val primary = if (lightBg) Color.Black else MiniOsColors.TextPrimary
+    val secondary = primary.copy(alpha = 0.72f)
+    val bg = when {
+        hasPicture -> if (lightBg) Color.White.copy(alpha = 0.55f) else Color.Black.copy(alpha = 0.45f)
+        else -> MiniOsColors.ObsidianBg
+    }
+    Column(
+        modifier
+            .fillMaxWidth()
+            .background(bg)
+            .windowInsetsPadding(WindowInsets.statusBars)
+            .padding(start = 24.dp, end = 24.dp, top = 14.dp, bottom = 12.dp)
+    ) {
+        BasicText(dateLine, style = textStyle(19, FontWeight.Normal, primary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (!nextEventText.isNullOrBlank()) {
+            Spacer(Modifier.height(3.dp))
+            BasicText(nextEventText, style = textStyle(14, FontWeight.Normal, secondary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (showCharging && battery != null) {
+            Spacer(Modifier.height(6.dp))
+            val chg = if (battery.charging) " · ${tr("charging")}" else ""
+            BasicText("${battery.level}%$chg", style = textStyle(13, FontWeight.SemiBold, secondary), maxLines = 1)
+        }
+    }
+}
+
+/** Sliding bottom body on the Mini OS lock screen: animated liquid wave fill + giant stacked clock digits. */
+@Composable
+fun MiniOsLockBody(
+    now: Long,
+    battery: BatteryInfo?,
     accent: Color,
     lightBg: Boolean,
     hasPicture: Boolean
@@ -508,7 +546,6 @@ fun MiniOsLockClock(
     val locale = Locale.getDefault()
     val hh = SimpleDateFormat("HH", locale).format(Date(now))
     val mm = SimpleDateFormat("mm", locale).format(Date(now))
-    val dateLine = SimpleDateFormat("EEEE, d MMMM", locale).format(Date(now))
     val level = battery?.level?.coerceIn(0, 100) ?: 50
     val frac = level / 100f
     val topInk = if (lightBg) Color.Black else MiniOsColors.TextPrimary
@@ -517,16 +554,13 @@ fun MiniOsLockClock(
 
     val phase = rememberWavePhase(if (battery?.charging == true) 2600 else 4400)
     Box(Modifier.fillMaxSize()) {
-        // Soft secondary sloshing wave behind the main waterline for liquid depth
         if (frac > 0f) {
             Canvas(Modifier.fillMaxSize()) {
                 val backWave = liquidWavePath(size.width, size.height, frac, -phase * 0.85f + 1.6f, 11.dp.toPx(), cycles = 1.25f)
                 drawPath(backWave, color = fillColor.copy(alpha = 0.36f))
             }
         }
-        // Unfilled upper layer (date, event, %, and giant clock in white)
-        MiniLockDigitsLayer(hh, mm, dateLine, nextEventText, battery, showCharging, topInk, topInk.copy(alpha = 0.72f))
-        // Front animated liquid wave fill: clipPath guarantees ZERO offset/duplicate text AND sloshes across digits!
+        MiniLockDigitsOnly(hh, mm, topInk)
         if (frac > 0f) {
             Box(
                 Modifier
@@ -539,44 +573,22 @@ fun MiniOsLockClock(
                         }
                     }
             ) {
-                MiniLockDigitsLayer(hh, mm, dateLine, nextEventText, battery, showCharging, fillInk, fillInk.copy(alpha = 0.78f))
+                MiniLockDigitsOnly(hh, mm, fillInk)
             }
         }
     }
 }
 
 @Composable
-private fun MiniLockDigitsLayer(
-    hh: String,
-    mm: String,
-    dateLine: String,
-    nextEventText: String?,
-    battery: BatteryInfo?,
-    showCharging: Boolean,
-    primary: Color,
-    secondary: Color
-) {
+private fun MiniLockDigitsOnly(hh: String, mm: String, primary: Color) {
     BoxWithConstraints(
         Modifier
             .fillMaxSize()
-            .windowInsetsPadding(WindowInsets.statusBars)
             .windowInsetsPadding(WindowInsets.navigationBars)
             .padding(horizontal = 24.dp)
     ) {
         val digitSize = (maxWidth.value * 0.56f).coerceIn(140f, 210f).sp
         val lineH = (maxWidth.value * 0.49f).coerceIn(124f, 186f).sp
-        Column(Modifier.align(Alignment.TopStart).padding(top = 14.dp)) {
-            BasicText(dateLine, style = textStyle(19, FontWeight.Normal, primary), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (!nextEventText.isNullOrBlank()) {
-                Spacer(Modifier.height(3.dp))
-                BasicText(nextEventText, style = textStyle(14, FontWeight.Normal, secondary), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            if (showCharging && battery != null) {
-                Spacer(Modifier.height(6.dp))
-                val chg = if (battery.charging) " · ${tr("charging")}" else ""
-                BasicText("${battery.level}%$chg", style = textStyle(13, FontWeight.SemiBold, secondary), maxLines = 1)
-            }
-        }
         Column(
             Modifier.align(Alignment.BottomStart).padding(bottom = 78.dp),
             verticalArrangement = Arrangement.spacedBy((-8).dp)
