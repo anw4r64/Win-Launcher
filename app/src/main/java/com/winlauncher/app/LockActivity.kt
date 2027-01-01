@@ -500,7 +500,7 @@ private fun LockContent(
                         lightBg = bottomLight && picture != null,
                         hasPicture = picture != null
                     )
-                    AnimatedVisibility(
+                    androidx.compose.animation.AnimatedVisibility(
                         visible = musicVisible,
                         enter = slideInVertically(tween(320)) { -it },
                         exit = slideOutVertically(tween(220)) { -it },
@@ -574,7 +574,7 @@ private fun LockContent(
                 val shade = if (bottomLight) Color.White else Color.Black
                 Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.45f to Color.Transparent, 0.8f to shade.copy(alpha = 0.35f), 1f to shade.copy(alpha = 0.5f))))
                 Box(Modifier.fillMaxSize()) {
-                    AnimatedVisibility(
+                    androidx.compose.animation.AnimatedVisibility(
                         visible = musicVisible,
                         enter = slideInVertically(tween(320)) { -it },
                         exit = slideOutVertically(tween(220)) { -it },
